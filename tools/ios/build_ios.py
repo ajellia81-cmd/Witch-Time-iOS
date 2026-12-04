@@ -12,7 +12,7 @@ it goes to the app's folder on the phone (docs/IOS.md).
 
 --dump <folder>: the ExeFS of your own Bayonetta 3 (Update 1.2.0): a folder with exefs/ (main, sdk, subsdk0, plain NSO
 files, as `wtbuild extract` writes them), or those files themselves. Optional beside it: romfs/ui_000.pkz, from which the
-PC settings rows of the game's Options screen get their text in every language (`wtbuild text`).
+PC settings rows of the game's Options screen (not used yet: `wtbuild text` runs the game to decode it).
 --check: no dump: the whole build on the stand-in modules of tools/wtbuild/testdata/fake_main (no game or sdk code),
 as `wtbuild smoke` does on a PC: the runtime, the iOS host and a lifted stand-in compiled for iOS and linked into an app
 (build/ios/check/WitchTime.app, never packaged), so every symbol must resolve.
@@ -238,12 +238,8 @@ def step_game(repo, dump, jobs, check):
         log('game: the lift is up to date (%s)' % key)
     env = dict(os.environ, LLVM_ROOT=os.path.dirname(os.path.dirname(clang())))
     run([wt, 'compile', '--target', 'ios', '--jobs', str(jobs), '--repo', repo], env=env)
-    if not check and dump:
-        ui = os.path.join(dump, 'romfs', 'ui_000.pkz')
-        if os.path.exists(ui):          # the PC settings rows' text in the game's languages, a data mod the app copies to Documents/mods
-            run([wt, 'text', '--romfs', os.path.join(dump, 'romfs'), '--out', os.path.join(BUILD, 'mods'), '--repo', repo])
-        else:
-            log('game: no romfs/ui_000.pkz beside the dump: the PC settings rows of the Options screen keep English text')
+    # (wtbuild text, the PC settings rows' text in the game's languages, decodes ui_000.pkz with the game's own Kraken
+    # decoder by running the game: not on the build machine. The rows keep their English labels on iOS for now.)
 
 
 # ---------------------------------------------------------------- runtime

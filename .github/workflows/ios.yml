@@ -123,10 +123,12 @@ jobs:
         run: python3 tools/ios/build_ios.py --dump build/dump
 
       - name: Save the lift cache (private repository)
-        if: env.MODE == 'ipa' && env.LIFT_CACHED != '1'
+        # also after a failed build: the lift and the compile (an hour) are kept for the next run
+        if: always() && env.MODE == 'ipa' && env.LIFT_CACHED != '1' && env.DUMP_KEY != ''
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         run: |
+          [ -d build/obj_ios ] && ls build/obj_ios/*.obj >/dev/null 2>&1 || { echo "nothing compiled yet: no cache"; exit 0; }
           tar -czf "build/private/lift-$DUMP_KEY.tar.gz" build/gen_eh build/obj_ios
           for a in $(gh release view cache -R "$PRIVATE_REPO" --json assets -q '.assets[].name' | grep '^lift-' | grep -v "$DUMP_KEY"); do gh release delete-asset cache "$a" -R "$PRIVATE_REPO" -y; done
           gh release upload cache "build/private/lift-$DUMP_KEY.tar.gz" -R "$PRIVATE_REPO" --clobber
