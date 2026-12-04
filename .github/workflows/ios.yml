@@ -17,6 +17,11 @@ on:
         type: choice
         options: [check, ipa]
         default: check
+      runner:
+        description: "the macOS runner: macos-15 (Apple silicon), or macos-15-intel when GitHub has no Apple silicon runner free (the app is the same)"
+        type: choice
+        options: [macos-15, macos-15-intel, macos-26]
+        default: macos-15
   push:
     branches: [main]
     paths: ["runtime/**", "tools/ios/**", "tools/wtbuild/src/**", "packaging/ios/**", ".github/workflows/ios.yml"]
@@ -30,7 +35,7 @@ concurrency:
 
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: ${{ github.event.inputs.runner || 'macos-15' }}
     timeout-minutes: 340
     env:
       MODE: ${{ github.event.inputs.mode || 'check' }}
@@ -56,8 +61,8 @@ jobs:
           path: |
             ~/.cargo/registry
             tools/wtbuild/target
-          key: wtbuild-macos-${{ hashFiles('tools/wtbuild/Cargo.lock', 'tools/wtbuild/src/**', 'tools/wtbuild/build.rs') }}
-          restore-keys: wtbuild-macos-
+          key: wtbuild-${{ runner.arch }}-${{ hashFiles('tools/wtbuild/Cargo.lock', 'tools/wtbuild/src/**', 'tools/wtbuild/build.rs') }}
+          restore-keys: wtbuild-${{ runner.arch }}-
 
       - name: Dependencies cache (SDL3, MoltenVK, glslang, opus, FFmpeg for iOS; no game data)
         uses: actions/cache@v4
