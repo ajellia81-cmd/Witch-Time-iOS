@@ -19,7 +19,16 @@
  * (plat_mprotect), the guest's fixed addresses (plat_guest_space), the memory map (mach_vm_region for /proc/self/maps),
  * the write watch (write faults for userfaultfd), the libraries' names. */
 #include <mach/mach.h>
+#ifdef WT_IOS
+/* [witchtime] iOS: the SDK has no mach_vm.h for apps; vm_allocate / vm_region_64 are the same calls with the pointer-sized
+ * types, which are 64-bit there (the SMO iOS port maps its guest the same way) */
+#define mach_vm_address_t vm_address_t
+#define mach_vm_size_t vm_size_t
+#define mach_vm_allocate vm_allocate
+#define mach_vm_region vm_region_64
+#else
 #include <mach/mach_vm.h>
+#endif
 #include <mach-o/dyld.h>
 #include <pthread/qos.h>
 #define st_mtim st_mtimespec
@@ -436,6 +445,22 @@ void plat_guest_space(char **argv) {
         g_guest_reserved = 1;
         return;
     }
+#ifdef WT_IOS
+    {   /* [witchtime] iOS: no execv for another try. The app asks for this before anything else runs (wt_ios.m, first thing
+         * in main), with the extended-virtual-addressing entitlement; when it is still refused, the log names what is in
+         * the way and the free stretches above 0x7000000000, for a layout that avoids them (docs/IOS.md) */
+        MEMORY_BASIC_INFORMATION mi;
+        fprintf(stderr, "ios: the game's addresses 0x%llx..0x%llx cannot be reserved; what is there:\n", GUEST_SPACE_LO, GUEST_SPACE_HI);
+        for (uint64_t q = 0x7000000000ull; q < 0x8000000000ull && VirtualQuery((void *)(uintptr_t)q, &mi, sizeof mi); ) {
+            uint64_t b = (uint64_t)(uintptr_t)mi.BaseAddress, e2 = b + mi.RegionSize;
+            if (e2 <= q) break;
+            fprintf(stderr, "  0x%llx..0x%llx %s\n", (unsigned long long)b, (unsigned long long)e2, mi.State == MEM_FREE ? "free" : "taken");
+            q = e2;
+        }
+        fflush(NULL);
+        exit(1);
+    }
+#endif
     const char *e = getenv("WT_GUEST_SPACE_TRY");
     int n = e ? atoi(e) : 0;
     char num[16], self[4096];
@@ -955,6 +980,12 @@ HMODULE LoadLibraryA(LPCSTR name) {
     };
     for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
         if (!strcasecmp(name, map[i][0])) {
+#ifdef WT_IOS
+            /* [witchtime] iOS: an app loads no library it did not bring, so the Vulkan driver (MoltenVK), the shader
+             * compiler shim, SDL3 and libopus are linked into the app itself (tools/ios/build_ios.py): the "library" is
+             * the program, whose symbols the link exports (-export_dynamic) */
+            return dlopen(NULL, RTLD_NOW);
+#endif
             void *h = dlopen(map[i][1], RTLD_NOW);
 #ifdef __APPLE__
             {   /* macOS: dyld does not look in Homebrew's folder by itself */
@@ -983,6 +1014,13 @@ void *GetProcAddress(HMODULE m, LPCSTR name) { return dlsym(!m || m == SELF_MODU
 HMODULE GetModuleHandleA(LPCSTR name) { return name ? NULL : SELF_MODULE; }
 DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD n) {
     (void)m;   /* the runtime asks for its own program only */
+#ifdef WT_IOS
+    {   /* [witchtime] iOS: the app's Documents folder is a Witch Time folder (runtime/ios/wt_ios.m): the program is
+         * <Documents>/build/witch-time-game there, so <program folder>/../config etc. are found as on a PC */
+        const char *e = getenv("WT_EXE");
+        if (e && e[0]) { int w = snprintf(out, n, "%s", e); return w < 0 || (DWORD)w >= n ? 0 : (DWORD)w; }
+    }
+#endif
 #ifdef __ANDROID__
     extern char **__argv;
     /* [witchtime] the process is the app's (app_process64): the program is the one wt_main.c names, build/witch-time-game

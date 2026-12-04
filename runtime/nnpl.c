@@ -99,9 +99,16 @@ static void load_font(unsigned type) {
             }
 #elif defined(__APPLE__)
             /* macOS: Arial Unicode, one file with every language's letters; Arial where it is missing */
+#ifdef WT_IOS
+            /* [witchtime] iOS: the system's own fonts (the SMO iOS port's list): PingFang has every CJK letter, Helvetica Latin */
+            static const char *const k_mac[] = {"/System/Library/Fonts/Core/PingFang.ttc", "/System/Library/Fonts/CoreAddition/PingFang.ttc",
+                                                "/System/Library/Fonts/Core/AppleSDGothicNeo.ttc", "/System/Library/Fonts/Core/Helvetica.ttc"};
+            for (int i = 0; i < 4 && !data; i++) {
+#else
             static const char *const k_mac[] = {"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf",
                                                 "/System/Library/Fonts/Supplemental/Arial.ttf"};
             for (int i = 0; i < 3 && !data; i++) {
+#endif
                 snprintf(path, MAX_PATH, "%s", k_mac[i]);
                 for (unsigned t = 0; t < FONT_TYPES && !data; t++)
                     if (t != type && g_fonts[t].data && !strcmp(g_fonts[t].path, path)) data = g_fonts[t].data, size = g_fonts[t].size;

@@ -4,6 +4,8 @@
 //! API 29 = Android 10) is never a host: the player's PC compiles and links game.so for it (`--target android`, no NDK
 //! needed: the lifted code uses runtime/freestanding), and CI builds the runtime with the NDK's clang (LLVM_ROOT).
 //! macOS (Apple silicon) is built on a Mac only, with Apple's clang and linker.
+//! iOS (`--target ios`, arm64, iOS 16) is never a host either: only the compile step runs for it (build/obj_ios), on a
+//! Mac; tools/ios/build_ios.py links those objects, the runtime and the iOS host into one app (docs/IOS.md).
 
 use std::fs;
 use std::path::Path;
@@ -14,6 +16,7 @@ pub enum Target {
     Windows,
     Android,
     MacOS,
+    Ios,
 }
 
 impl Target {
@@ -35,7 +38,8 @@ impl Target {
             Some(Some("windows")) => Ok(Target::Windows),
             Some(Some("android")) => Ok(Target::Android),
             Some(Some("macos")) => Ok(Target::MacOS),
-            Some(v) => Err(format!("--target {}: linux, windows, macos or android", v.unwrap_or(""))),
+            Some(Some("ios")) => Ok(Target::Ios),
+            Some(v) => Err(format!("--target {}: linux, windows, macos, android or ios", v.unwrap_or(""))),
         }
     }
 
@@ -51,6 +55,11 @@ impl Target {
         self == Target::MacOS
     }
 
+    /// iOS: compiled for, never linked by wtbuild (tools/ios/build_ios.py links the app)
+    pub fn ios(self) -> bool {
+        self == Target::Ios
+    }
+
     /// TOOLCHAIN in build/setup_state.json, the log lines and the compile step's configuration hash
     pub fn name(self) -> &'static str {
         match self {
@@ -58,6 +67,7 @@ impl Target {
             Target::Windows => "windows",
             Target::Android => "android",
             Target::MacOS => "macos",
+            Target::Ios => "ios",
         }
     }
 
@@ -67,6 +77,7 @@ impl Target {
             Target::Linux | Target::Android => "game.so",
             Target::Windows => "game.dll",
             Target::MacOS => "game.dylib",
+            Target::Ios => "WitchTime.app",
         }
     }
 
@@ -76,6 +87,7 @@ impl Target {
             Target::Linux | Target::MacOS => "witch-time-game",
             Target::Windows => "witch-time-game.exe",
             Target::Android => "libwitchtime.so",
+            Target::Ios => "WitchTime.ipa",
         }
     }
 
@@ -87,6 +99,7 @@ impl Target {
             Target::Linux | Target::MacOS => vec![],
             Target::Windows => vec!["--target=x86_64-w64-mingw32".into()],
             Target::Android => vec!["--target=aarch64-linux-android29".into(), "-mno-outline-atomics".into()],
+            Target::Ios => vec!["--target=arm64-apple-ios16.0".into()],
         }
     }
 
@@ -105,7 +118,7 @@ impl Target {
     /// code that goes into a shared library: position-independent on ELF and Mach-O; PE has no such flag (clang refuses it)
     pub fn pic(self) -> Vec<String> {
         match self {
-            Target::Linux | Target::Android | Target::MacOS => vec!["-fPIC".into()],
+            Target::Linux | Target::Android | Target::MacOS | Target::Ios => vec!["-fPIC".into()],
             Target::Windows => vec![],
         }
     }
@@ -118,7 +131,7 @@ impl Target {
             Target::Windows => vec!["-mcx16".into()],
             Target::Linux if cfg!(target_arch = "aarch64") => vec!["-mno-outline-atomics".into()],
             Target::Linux => vec!["-mcx16".into()],
-            Target::MacOS | Target::Android => vec![],
+            Target::MacOS | Target::Android | Target::Ios => vec![],
         }
     }
 
@@ -143,7 +156,7 @@ impl Target {
     pub fn linker(self) -> Vec<String> {
         match self {
             Target::Linux | Target::Windows | Target::Android => vec!["-fuse-ld=lld".into()],
-            Target::MacOS => vec![],
+            Target::MacOS | Target::Ios => vec![],
         }
     }
 

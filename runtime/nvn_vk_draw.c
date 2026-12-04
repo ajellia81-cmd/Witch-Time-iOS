@@ -6808,6 +6808,19 @@ static void vk_present2(void *arg, int progress) {
     PresentJob *j = arg;
     static int shot = -2, every, shot_from, shot_to;
     if (!V.alive) return;
+#ifdef WT_IOS
+    {   /* [witchtime] iOS: the app left the foreground (runtime/ios/wt_ios.m). iOS stops an app that gives the GPU work in the
+         * background: the frames already handed over are waited for, and the render thread stays here until the app is
+         * back (the game is held too: display.c signals no refresh meanwhile, so it does not catch up afterwards) */
+        int ios_hold(void); void ios_render_parked(int on);
+        if (ios_hold()) {
+            cmd_wait_all();
+            ios_render_parked(1);
+            while (ios_hold()) Sleep(5);
+            ios_render_parked(0);
+        }
+    }
+#endif
     LONG64 t_present = tk();
     LONG64 tp[8] = {0, 0, 0, 0, 0, 0, 0, 0};      /* round 17: the present job timed in parts ("nvn_vk_presentlong:"): after the barrier, before / after the kept present of the last frame, after the acquire, after the blit's submission, after the present call, after the front end's frame end */
     Tex *t = j->win && j->index >= 0 && j->index < j->win->count ? j->win->tex[j->index] : NULL;

@@ -13,6 +13,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include "gfx_options.h"
+
+/* [witchtime] resolution_scale = screen (iOS): the 16:9 picture as tall as the screen in its own pixels, Bayonetta 3's
+ * 900 lines being 1.0. The iOS host sets WT_SCREEN_H before the game starts (runtime/ios/wt_ios.m); elsewhere 1.0 */
+static float gfx_screen_scale(void) {
+    const char *h = getenv("WT_SCREEN_H");
+    float v = h ? (float)atof(h) / 900.0f : 1.0f;
+    return v >= 0.25f && v <= 3.0f ? v : 1.0f;
+}
 #ifndef L1_LATENCY_DEFAULT
 #define L1_LATENCY_DEFAULT 0      /* track L1: normal (coordinator 2026-10-14); low is an option */
 #endif
@@ -34,8 +42,8 @@ static const char *const k_default_ini =
 ";   windowed:   a normal window with the client size below.\r\n"
 ";   borderless: no frame, covers the monitor the window is on (the desktop keeps its resolution).\r\n"
 ";   fullscreen: as borderless, and always on top. (Exclusive fullscreen with a mode change is not implemented.)\r\n"
-#ifdef __ANDROID__
-";   Android: fullscreen, without the system bars: 16:9 needs no clear of the bars around the picture.\r\n"
+#if defined(__ANDROID__) || defined(WT_IOS)
+";   Android, iOS: fullscreen, without the system bars: 16:9 needs no clear of the bars around the picture.\r\n"
 "window = fullscreen\r\n"
 #else
 "window = windowed\r\n"
@@ -103,6 +111,10 @@ static const char *const k_default_ini =
 #ifdef __ANDROID__
 ";   Android: 0.8 = 1280x720, the size on the console in the hand (measured on an Adreno 740: 40 % less GPU time than 1.0).\r\n"
 "resolution_scale = 0.8\r\n"
+#elif defined(WT_IOS)
+";   iOS: screen = the picture's height in the screen's own pixels (an iPhone 18 Pro Max: 1320 lines, 1.47), the screen\r\n"
+";   1:1. A number as above draws smaller for less heat and a steadier frame rate.\r\n"
+"resolution_scale = screen\r\n"
 #else
 "resolution_scale = 1.0\r\n"
 #endif
@@ -111,7 +123,12 @@ static const char *const k_default_ini =
 ";   What happens when a draw needs a shader or pipeline that is not ready yet (mostly the first time something is shown\r\n"
 ";   on this PC). hold: the frame waits for it (a late frame, a correct picture). skip: in and around a fight the draw is\r\n"
 ";   left out until it is ready (no late frame; the object or effect is missing for some frames). The log counts both.\r\n"
+#ifdef WT_IOS
+";   iOS: skip (MoltenVK makes every new pipeline with Metal on the phone: a hold would stop the game for each).\r\n"
+"shader_wait = skip\r\n"
+#else
 "shader_wait = hold\r\n"
+#endif
 "\r\n"
 "; shader_prepare = first_run | background | off      (Vulkan)\r\n"
 ";   Every shader of the game (shader.dat and the effect shaders, about 8,000 stages) is compiled ahead into ..\\cache\\vk.\r\n"
@@ -135,11 +152,21 @@ static const char *const k_default_ini =
 ";   The shape of the game's own picture. 16:9: as made (\"Fixed\" in the game's Options). auto: the window's shape\r\n"
 ";   at the start (borderless and fullscreen: the monitor's; \"Unlocked\"). Or a shape: 21:9, 32:9, 16:10, 9:10 ...\r\n"
 ";   (or a number, 2.37). Wider than 16:9 shows more at the sides, narrower more above and below.\r\n"
+#ifdef WT_IOS
+";   iOS: auto, the phone's shape (an iPhone 18 Pro Max: about 2.17:1): the picture fills the screen and shows more at the sides.\r\n"
+"aspect_ratio = auto\r\n"
+#else
 "aspect_ratio = 16:9\r\n"
+#endif
 "\r\n"
 "; hud_area = screen | 16:9      (with aspect_ratio wider than 16:9; at once)\r\n"
 ";   screen: the HUD's corners (health, gauges, score) at the screen's edges. 16:9: kept in a 16:9 area in the middle.\r\n"
+#ifdef WT_IOS
+";   iOS: 16:9, the HUD clear of the Dynamic Island and the screen's rounded corners.\r\n"
+"hud_area = 16:9\r\n"
+#else
 "hud_area = screen\r\n"
+#endif
 "\r\n"
 "; frame_time_overlay = off | on\r\n"
 ";   on: the average frame time of the last second in the window title ('.. fps - 16.67 ms per frame') and as a\r\n"
@@ -159,7 +186,12 @@ static const char *const k_default_ini =
 ";   floor lowered, runtime/game_shim_eh.c h_frame_clock) and the runtime paces gameplay, title, menus and cutscenes at\r\n"
 ";   this value. The game's timers that count frames are converted one by one (tools/wtbuild/fps_counters.txt;\r\n"
 ";   docs/STATUS.md, \"Frame rates above 60\"): some effects, input windows and countdowns may still differ from 60.\r\n"
+#ifdef WT_IOS
+";   iOS: 120 on a ProMotion screen (the app asks the display for 120 Hz above 60 and for 60 Hz at 60 or less).\r\n"
+"frame_rate = 120\r\n"
+#else
 "frame_rate = 60\r\n"
+#endif
 "\r\n"
 "; model_lod = game | highest\r\n"
 ";   game: models lose detail with distance and far ones disappear, as on the console. highest: every model with detail\r\n"
@@ -189,7 +221,12 @@ static const char *const k_default_ini =
 ";   FSR 4; they are not shipped here; the driver's amdxcffx64.dll is for DirectX 12 and does not work). Without them,\r\n"
 ";   or on another GPU, the FSR 3.1 mode of the same name runs instead.\r\n"
 ";   Applies when the PC settings panel closes.\r\n"
+#ifdef WT_IOS
+";   iOS: fsr3_quality, the scene drawn smaller and FSR 3.1 brings it up to the screen: less GPU time, less heat.\r\n"
+"upscaler = fsr3_quality\r\n"
+#else
 "upscaler = off\r\n"
+#endif
 "\r\n"
 "; sharpness = 0 .. 100      (with an upscaler mode above)\r\n"
 ";   0: the picture as the upscaler gives it. Above 0 it is sharpened after the upscaler, FSR 3.1, DLSS or FSR 4 alike\r\n"
@@ -224,14 +261,24 @@ static const char *const k_default_ini =
 ";   less work for the CPU, and a sharper picture. The launcher makes that folder after a build, about 16 GB: 12 minutes on 4\r\n"
 ";   cores, roughly 25 on a Steam Deck. off, or a drive without the room: textures are decoded as they appear. Settings,\r\n"
 ";   Converted textures, Remove sets this to off and gives the space back. A mod's textures are always decoded.\r\n"
+#ifdef WT_IOS
+";   iOS: off (an Apple GPU reads ASTC itself).\r\n"
+"bc7_textures = off\r\n"
+#else
 "bc7_textures = on\r\n"
+#endif
 "\r\n"
 /* [Recomps#1] finding 147 */
 "; hdr = auto | off | on      (Vulkan)\r\n"
 ";   auto: while HDR is on for the monitor the game is on (Windows' HDR switch; on Linux a Wayland desktop with HDR on),\r\n"
 ";   the picture goes out as HDR: the game's colours at the brightness below, and the bright parts of the scene (lights,\r\n"
 ";   fire, the sky) up to hdr_peak. Menus, the HUD and movies stay at hdr_paper_white. on: always. off: never.\r\n"
+#ifdef WT_IOS
+";   iOS: off, the console's picture (SDR).\r\n"
+"hdr = off\r\n"
+#else
 "hdr = auto\r\n"
+#endif
 "\r\n"
 "; hdr_format = hdr10 | scrgb\r\n"
 ";   hdr10: 10 bits a colour, PQ, BT.2020 (what HDR monitors take). scrgb: 16-bit floating point, linear.\r\n"
@@ -256,7 +303,11 @@ static const char *const k_default_ini =
 "\r\n"
 "; discord_presence = on | off\r\n"
 ";   on: a running Discord client shows your friends the chapter, verse, difficulty, area and time in the chapter.\r\n"
+#ifdef WT_IOS
+"discord_presence = off\r\n"
+#else
 "discord_presence = on\r\n"
+#endif
 "\r\n"
 "; audio_output = stereo | surround\r\n"
 ";   stereo: the game mixes its sound down to two channels itself, as a console set to stereo does.\r\n"
@@ -327,6 +378,13 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
     o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (profile = low and WT_TEXTURE_LOD_BIAS still change them) */
     o->width = 1280; o->height = 720; o->scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
+#ifdef WT_IOS
+    /* [witchtime] iOS: the console's own picture (docked), at the screen's pixels and 120 fps (the ini written above) */
+    o->scale = gfx_screen_scale(); o->window_mode = 2; o->frame_rate = 120; o->bc7_textures = 0; o->hdr = 1;
+    o->aniso = 0; o->texture_lod_bias = 0.0f;      /* the game's own filtering, as on the console */
+    o->aspect_ratio = -1.0f; o->hud_centre = 1;      /* the phone's shape (more at the sides), the HUD in the middle 16:9 */
+    o->upscaler = upscaler_of("fsr3_quality");      /* the scene smaller, FSR 3.1 up to the screen */
+#endif
 #ifdef __ANDROID__
     o->scale = 0.8f; o->window_mode = 2;           /* [witchtime] as the ini written above */
     o->aniso = 0; o->texture_lod_bias = 0.0f;      /* [witchtime] a phone's GPU: the game's own filtering (WT_ANISO / WT_TEXTURE_LOD_BIAS change them) */
@@ -357,7 +415,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "gpu_driver")) o->system_gpu_driver = !_stricmp(val, "system");
         else if (!_stricmp(key, "gpu")) { if (_stricmp(val, "auto")) snprintf(o->gpu, sizeof o->gpu, "%s", val); }
         else if (!_stricmp(key, "console_mode")) o->handheld = !_stricmp(val, "handheld");
-        else if (!_stricmp(key, "resolution_scale")) { float v = (float)atof(val); if (v > 0) o->scale = v; }
+        else if (!_stricmp(key, "resolution_scale")) { float v = !_stricmp(val, "screen") ? gfx_screen_scale() : (float)atof(val); if (v > 0) o->scale = v; }
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias") || !_stricmp(key, "cutscene_fps")) { }      /* [witchtime] keys of older files: not used any more */
         else if (!_stricmp(key, "frame_time_overlay")) o->overlay = !_stricmp(val, "on") || !strcmp(val, "1");
         else if (!_stricmp(key, "profile")) o->profile = !_stricmp(val, "low");

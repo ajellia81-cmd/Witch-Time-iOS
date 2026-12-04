@@ -496,6 +496,11 @@ DWORD GetWindowThreadProcessId(HWND h, DWORD *pid) { if (!h || h != g_hwnd) retu
 /* GetAsyncKeyState on the keys and mouse buttons the window's events left down (window thread; cleared when the focus goes):
  * the Windows key codes nnhid.c and controllers.ini use. Not SDL_GetKeyboardState: synthetic events do not reach it. */
 static volatile unsigned char g_keys[SDL_SCANCODE_COUNT];
+#ifdef WT_IOS
+/* [witchtime] iOS: a key the host presses for the player (wt_ios.m: the controller's guide button and the touch controls'
+ * menu button are F1, which opens the PC settings panel) */
+void display_ios_key(int scancode, int down) { if (scancode > 0 && scancode < SDL_SCANCODE_COUNT) g_keys[scancode] = (unsigned char)(down != 0); }
+#endif
 static volatile Uint32 g_mbtn;
 static SDL_Scancode vk_scancode(int vk) {
     if (vk >= 'A' && vk <= 'Z') return (SDL_Scancode)(SDL_SCANCODE_A + (vk - 'A'));
@@ -699,9 +704,18 @@ static SDL_Window *window_open(void) {
            SDL_GetCurrentVideoDriver(), visible ? "" : ", hidden (WT_SHOW=0)", 10);
     {   /* [witchtime] aspect_ratio = auto: the window's shape; borderless / fullscreen: the monitor's (the window may not have its size yet) */
         const SDL_DisplayMode *dm = go->window_mode ? SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(w)) : NULL;
+#ifdef WT_IOS
+        /* [witchtime] iOS: the screen's own pixels in landscape (wt_ios.m: UIScreen's nativeBounds; SDL's display mode can
+         * still be the portrait one while the interface turns) */
+        if (getenv("WT_SCREEN_W") && getenv("WT_SCREEN_H")) { gfx_aspect_window(atoi(getenv("WT_SCREEN_W")), atoi(getenv("WT_SCREEN_H"))); dm = NULL; pw = ph = 0; }
+        if (pw || ph)
+#endif
         gfx_aspect_window(dm ? dm->w : pw, dm ? dm->h : ph);
     }
     g_hwnd = (HWND)w;
+#ifdef WT_IOS
+    { void ios_window_made(SDL_Window *w); ios_window_made(w); }      /* runtime/ios/wt_ios.m: the touch controls' view over it */
+#endif
     InterlockedExchange(&g_ready, 1);
     { const char *ks = getenv("WT_KBM_SCRIPT"); if (ks && ks[0]) { g_kbm_test = 1; CreateThread(NULL, 0, kbm_script_thread, (LPVOID)ks, 0, NULL); } }
     return w;
@@ -709,6 +723,11 @@ static SDL_Window *window_open(void) {
 static void window_event(SDL_Window *w, const SDL_Event *ev) {
     static float fx, fy;
     SDL_Event e = *ev;
+#ifdef WT_IOS
+    {   int ios_event(const SDL_Event *e);           /* runtime/ios/wt_ios.m: touches, the app's state, the guide button */
+        if (ios_event(ev)) return;
+    }
+#endif
     {
         if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.scancode < SDL_SCANCODE_COUNT) g_keys[e.key.scancode] = e.key.down;
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) __atomic_fetch_or(&g_mbtn, SDL_BUTTON_MASK(e.button.button), __ATOMIC_SEQ_CST);
@@ -749,7 +768,13 @@ DWORD display_main_wait(HANDLE t, DWORD ms) {
     while (WaitForSingleObject(t, 0) != WAIT_OBJECT_0) {
         if (ms != INFINITE && GetTickCount64() >= end) return WAIT_TIMEOUT;
         SDL_Event e;
+#ifdef WT_IOS
+        void ios_tick(void);                          /* runtime/ios/wt_ios.m: the touch controls, the display's rate, the app's state */
+        ios_tick();
+        int got = SDL_WaitEventTimeout(&e, 8);
+#else
         int got = SDL_WaitEventTimeout(&e, 20);
+#endif
         sdl_mouse_update(w);
         if (got) window_event(w, &e);
     }
@@ -798,6 +823,17 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
         pace_options();
         display_perf_thread();
         for (;;) {
+#ifdef WT_IOS
+            {   /* [witchtime] iOS: the app is not in the foreground (runtime/ios/wt_ios.m): no refresh is signalled, so the
+                 * game stands still; back in the foreground the clock starts again from now instead of catching up */
+                int ios_hold(void);
+                if (ios_hold()) {
+                    while (ios_hold()) Sleep(10);
+                    InterlockedExchange(&g_lock_k, 0);
+                    lock_tried = 0; relock_k = 0; drift_k = 0; dr_t.QuadPart = 0; t0.QuadPart = 0;
+                }
+            }
+#endif
             if (g_pace_want && !lock_tried && g_vb_state == 2) {                  /* session 14: the refresh is measured: lock to it or not */
                 lock_tried = 1;
                 int k = pace_try_lock();

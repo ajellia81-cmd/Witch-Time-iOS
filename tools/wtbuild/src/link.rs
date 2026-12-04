@@ -244,6 +244,7 @@ fn runtime_files(t: Target) -> &'static [&'static str] {
         Target::Windows => &["witch-time-game.exe", "wt_glslang.dll", "game_shim_eh.o", UCRT_IMPLIB],
         Target::MacOS => &["libwitchtime.dylib", "witch-time-game", "libwt_glslang.dylib", "game_shim_eh.o"],
         Target::Android => &["libwitchtime.so", "libwt_glslang.so", "libgame.so", "game_shim_eh.o", ANDROID_BUILTINS, "libc.so", "libm.so", "libdl.so"],
+        Target::Ios => &[], // tools/ios/build_ios.py builds and links the app
     }
 }
 pub const PREBUILT: &str = "prebuilt";
@@ -963,6 +964,7 @@ pub fn run_step(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command)
         Target::Windows => "witch-time-game.exe",
         Target::MacOS => "libwitchtime.dylib",
         Target::Linux | Target::Android => "libwitchtime.so",
+        Target::Ios => "WitchTime.app",
     };
     log(format!(
         "{}: {:.1} MB, {} {:.0} MB (TOOLCHAIN={})",

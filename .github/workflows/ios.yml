@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The iOS build on GitHub's macOS runners (docs/IOS.md). This repository holds source code only and may be public.
+#   check: no game files: the runtime, the iOS host and a lifted stand-in (tools/wtbuild/testdata/fake_main) compiled
+#          for arm64 iOS and linked into an app (also on every push that touches them).
+#   ipa:   the game's code from your own dump (release "dump" of the PRIVATE repository <this repository>-private:
+#          dump.zip = the exefs/ folder `wtbuild extract` writes, optionally with romfs/ui_000.pkz), lifted and compiled
+#          here; the app goes to that private repository's release "latest". Nothing made from the game is kept in THIS
+#          repository or its caches: the lift cache is a release asset of the private repository too.
+# Secret PRIVATE_REPO_TOKEN: a fine-grained token for the private repository only, Contents: Read and write.
+name: iOS build
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check = build check without game files; ipa = the app from the private repository's dump"
+        type: choice
+        options: [check, ipa]
+        default: check
+  push:
+    branches: [main]
+    paths: ["runtime/**", "tools/ios/**", "tools/wtbuild/src/**", "packaging/ios/**", ".github/workflows/ios.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}-${{ github.event.inputs.mode || 'check' }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 340
+    env:
+      MODE: ${{ github.event.inputs.mode || 'check' }}
+      PRIVATE_REPO: ${{ github.repository }}-private
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tools
+        run: |
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          brew list nasm >/dev/null 2>&1 || true
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          cargo --version
+
+      - name: wtbuild (Rust) cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            tools/wtbuild/target
+          key: wtbuild-macos-${{ hashFiles('tools/wtbuild/Cargo.lock', 'tools/wtbuild/src/**', 'tools/wtbuild/build.rs') }}
+          restore-keys: wtbuild-macos-
+
+      - name: Dependencies cache (SDL3, MoltenVK, glslang, opus, FFmpeg for iOS; no game data)
+        uses: actions/cache@v4
+        with:
+          path: build/ios/deps
+          key: ios-deps-2-${{ hashFiles('tools/ios/patch_sdl_ios.py', 'tools/ios/sdl/*') }}-${{ hashFiles('tools/ios/build_ios.py') }}
+          restore-keys: ios-deps-2-${{ hashFiles('tools/ios/patch_sdl_ios.py', 'tools/ios/sdl/*') }}-
+
+      - name: Build check (stand-in modules)
+        if: env.MODE == 'check'
+        run: python3 tools/ios/build_ios.py --check
+
+      - name: Your dump (private repository)
+        if: env.MODE == 'ipa'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::error::the secret PRIVATE_REPO_TOKEN is missing (docs/IOS.md)"; exit 1; fi
+          mkdir -p build/private
+          gh release download dump -R "$PRIVATE_REPO" -p dump.zip -D build/private --clobber
+          unzip -q -o build/private/dump.zip -d build/private/unz
+          # the zip holds exefs/ (main, sdk, ...), at its top or one or two folders down
+          m=$(find build/private/unz -maxdepth 4 -path '*exefs/main' -type f | head -1)
+          [ -n "$m" ] || { echo "::error::dump.zip has no exefs/main (docs/IOS.md)"; exit 1; }
+          d=$(dirname "$(dirname "$m")")
+          rm -rf build/dump && mkdir -p build && mv "$d" build/dump
+          ls -la build/dump build/dump/exefs
+          echo "DUMP_KEY=$(python3 tools/ios/cache_key.py build/private/dump.zip)" >> "$GITHUB_ENV"
+          rm -rf build/private/unz build/private/dump.zip
+          if gh release download dump -R "$PRIVATE_REPO" -p icon.png -D build/private --clobber 2>/dev/null || gh api "repos/$PRIVATE_REPO/contents/icon.png" -H "Accept: application/vnd.github.raw" > build/private/icon.png 2>/dev/null; then [ -s build/private/icon.png ] && echo "WT_ICON=$PWD/build/private/icon.png" >> "$GITHUB_ENV"; fi; true
+
+      - name: Lift cache (private repository)
+        if: env.MODE == 'ipa'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          gh release view cache -R "$PRIVATE_REPO" >/dev/null 2>&1 || gh release create cache -R "$PRIVATE_REPO" --title "build cache" --notes "The iOS build's lifted and compiled game code (from your dump). Private: keep it so." >/dev/null
+          if gh release download cache -R "$PRIVATE_REPO" -p "lift-$DUMP_KEY.tar.gz" -D build/private --clobber 2>/dev/null; then
+            tar -xzf "build/private/lift-$DUMP_KEY.tar.gz" && rm -f "build/private/lift-$DUMP_KEY.tar.gz"
+            echo "lift cache $DUMP_KEY restored"; echo "LIFT_CACHED=1" >> "$GITHUB_ENV"
+          else
+            echo "no lift cache $DUMP_KEY: the game is lifted and compiled in this run (an hour or more)"
+          fi
+
+      - name: Build the app
+        if: env.MODE == 'ipa'
+        run: python3 tools/ios/build_ios.py --dump build/dump
+
+      - name: Save the lift cache (private repository)
+        if: env.MODE == 'ipa' && env.LIFT_CACHED != '1'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          tar -czf "build/private/lift-$DUMP_KEY.tar.gz" build/gen_eh build/obj_ios
+          for a in $(gh release view cache -R "$PRIVATE_REPO" --json assets -q '.assets[].name' | grep '^lift-' | grep -v "$DUMP_KEY"); do gh release delete-asset cache "$a" -R "$PRIVATE_REPO" -y; done
+          gh release upload cache "build/private/lift-$DUMP_KEY.tar.gz" -R "$PRIVATE_REPO" --clobber
+
+      - name: The app to the private repository (release "latest")
+        if: env.MODE == 'ipa'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          gh release view latest -R "$PRIVATE_REPO" >/dev/null 2>&1 || gh release create latest -R "$PRIVATE_REPO" --title "Witch Time for iOS" --notes "Built from your own dump: for you only." >/dev/null
+          gh release upload latest build/ios/WitchTime.ipa -R "$PRIVATE_REPO" --clobber
+          gh release edit latest -R "$PRIVATE_REPO" --notes "Built $(date -u +%Y-%m-%dT%H:%MZ) from ${GITHUB_SHA::7} (${{ github.repository }}). From your own dump: for you only. Install with LiveContainer (docs/IOS.md)."
+          echo "WitchTime.ipa: https://github.com/$PRIVATE_REPO/releases/tag/latest"

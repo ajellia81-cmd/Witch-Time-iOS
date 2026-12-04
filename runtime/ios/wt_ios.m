@@ -1,0 +1,483 @@
+/* wt_ios.m - the iOS host of Witch Time (docs/IOS.md).
+ *
+ * The runtime runs on iOS as on macOS (__APPLE__): SDL3's window and its events on the program's first thread
+ * (display.c display_main_wait), Vulkan on Metal through MoltenVK, which is linked into the app. What is iOS's own
+ * is here, and the runtime calls it where WT_IOS is defined:
+ *
+ *   - FOLDERS: the app's Documents folder is a Witch Time folder as on a PC: config/, build/run (the current folder),
+ *     build/userdata (saves), and romfs/, the game's data, which the player puts there with the Files app. The game's
+ *     code is in the app (lifted and compiled on the build machine from the player's own dump), and main.elf and
+ *     sdk.elf, whose data the runtime maps, are in the app too (WitchTime.app/game/).
+ *   - THE ADDRESSES: the game sits at its console addresses (0x7100000000 ..), reserved before anything else runs
+ *     (a constructor: plat_guest_space); the app has the extended-virtual-addressing entitlement.
+ *   - THE SCREEN: the whole display at its own pixels, landscape, no status bar, the home indicator dimmed. The
+ *     picture has the screen's shape (graphics.ini aspect_ratio = auto) at the screen's height (resolution_scale =
+ *     screen; WT_SCREEN_W / WT_SCREEN_H tell the runtime). The display is asked for 120 Hz while frame_rate is above
+ *     60 (the default 120; ProMotion), for exactly 60 Hz at 60 or less (also inside LiveContainer, whose Info.plist may
+ *     allow 120).
+ *   - THE BACKGROUND: iOS ends an app that gives the GPU work in the background. When the app stops being active
+ *     (control centre, app switcher, home) the game is held: display.c signals no refresh (so it does not catch up
+ *     afterwards), the render thread finishes what it was given and waits (nvn_vk_draw.c vk_present2), the sound
+ *     stops (plat_audio_sdl.c). UIKit's own notifications, so this works inside LiveContainer too.
+ *   - THE TOUCH CONTROLS: Android's (android/app TouchControls.java) on iOS: an SDL gamepad of their own ("Witch Time
+ *     touch controls", an SDL virtual joystick) that the runtime reads as any controller, drawn by a UIKit view over
+ *     the game inside the safe area. controllers.ini [general] touch_controls = auto (shown while no controller is
+ *     connected) | on | off. The menu button (top middle) and a controller's guide button are F1: the PC settings
+ *     panel. What iOS does with a short or long press of the guide button is left to iOS.
+ *   - The heat state and memory warnings go to the log, Documents/log.txt (the run before: log.prev.txt).
+ */
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <mach/mach.h>
+#include <os/proc.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <math.h>
+
+int wt_host_main(int argc, char **argv);                 /* boot.c */
+void plat_guest_space(char **argv);                       /* plat_posix.c */
+void plat_audio_hold(int on);                             /* plat_audio_sdl.c */
+void display_ios_key(int scancode, int down);             /* display.c */
+
+static char g_docs[1024], g_exe[1100], g_elf[1100];
+static volatile int g_hold, g_parked;
+static SDL_Window *g_win;
+
+/* ---------------------------------------------------------------- the game's addresses, before anything else */
+__attribute__((constructor)) static void reserve_guest_space(void) { plat_guest_space(NULL); }
+
+/* ---------------------------------------------------------------- the background (display.c, nvn_vk_draw.c ask) */
+int ios_hold(void) { return g_hold; }
+void ios_render_parked(int on) { g_parked = on; }
+
+static void app_hold(const char *why) {                   /* main thread */
+    if (g_hold) return;
+    g_hold = 1;
+    printf("ios: the app is %s: the game is held, nothing is drawn, the sound stops\n", why);
+    plat_audio_hold(1);
+    /* the render thread lets go at its next present (at most a frame away while the game runs); wait for it a little,
+     * so no GPU work is left when iOS takes the app off the screen */
+    for (int i = 0; i < 50 && !g_parked; i++) usleep(2000);
+    fflush(stdout);
+}
+static void app_go_on(void) {                             /* main thread */
+    if (!g_hold) return;
+    printf("ios: the app is active again: the game goes on\n");
+    plat_audio_hold(0);
+    g_hold = 0;
+    fflush(stdout);
+}
+static void observe_app(void) {
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    NSOperationQueue *q = NSOperationQueue.mainQueue;
+    [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:q usingBlock:^(NSNotification *n) { (void)n; app_hold("inactive"); }];
+    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:q usingBlock:^(NSNotification *n) { (void)n; app_hold("in the background"); }];
+    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:q usingBlock:^(NSNotification *n) { (void)n; app_go_on(); }];
+    [nc addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil queue:q usingBlock:^(NSNotification *n) {
+        (void)n;
+        static const char *const k[4] = {"nominal", "fair", "serious", "critical"};
+        NSProcessInfoThermalState s = NSProcessInfo.processInfo.thermalState;
+        printf("ios: heat state %s\n", (unsigned)s <= 3 ? k[s] : "?");
+    }];
+    [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:q usingBlock:^(NSNotification *n) {
+        (void)n;
+        task_vm_info_data_t vi;
+        mach_msg_type_number_t c = TASK_VM_INFO_COUNT;
+        memset(&vi, 0, sizeof vi);
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &c);
+        printf("ios: MEMORY WARNING: the app uses %llu MB, %llu MB left before iOS ends it\n", (unsigned long long)(vi.phys_footprint >> 20),
+               (unsigned long long)(os_proc_available_memory() >> 20));
+        fflush(stdout);
+    }];
+}
+
+/* ---------------------------------------------------------------- the display's rate: 120 Hz above frame_rate 60, else 60 */
+@interface WTRate : NSObject
+@end
+@implementation WTRate
+- (void)tick:(CADisplayLink *)l { (void)l; }
+@end
+static CADisplayLink *g_rate_link;
+static int frame_rate_setting(void) {                     /* graphics.ini as the runtime read it at the start (frame_rate applies at the next start) */
+    char p[1200], line[512];
+    int fr = 120;                                          /* iOS's default (gfx_options.c) */
+    snprintf(p, sizeof p, "%s/config/graphics.ini", g_docs);
+    FILE *f = fopen(p, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        char *s = line;
+        while (*s == ' ' || *s == '\t') s++;
+        if (!strncmp(s, "frame_rate", 10)) { char *eq = strchr(s, '='); if (eq) fr = atoi(eq + 1); }
+    }
+    if (f) fclose(f);
+    return fr < 30 ? 30 : fr;
+}
+static void ask_rate(void) {
+    static WTRate *target;
+    int hz = frame_rate_setting() > 60 ? 120 : 60;
+    if (!g_rate_link) {
+        target = [WTRate new];
+        g_rate_link = [CADisplayLink displayLinkWithTarget:target selector:@selector(tick:)];
+        [g_rate_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+    if (@available(iOS 15.0, *)) g_rate_link.preferredFrameRateRange = CAFrameRateRangeMake(hz, hz, hz);
+    else g_rate_link.preferredFramesPerSecond = hz;
+    printf("ios: the display is asked for %d Hz (it can do %ld Hz)\n", hz, (long)UIScreen.mainScreen.maximumFramesPerSecond);
+}
+
+/* ---------------------------------------------------------------- the touch controls
+ * Android's layout (TouchControls.java): sizes and places in points from the safe area's corners; a stick that appears
+ * where the left thumb lands, a drag on the right half for the camera, the Switch's buttons where a Switch has them
+ * (the right button A, the bottom one B: a positional layout, as nnpad_sdl.c reads a standard controller). */
+typedef struct { const char *label; int button, axis; int right, bottom; float x, y, r; SDL_FingerID finger; int down; } TButton;
+#define NO_AXIS -1
+#define MENU_KEY -2
+static TButton g_btn[] = {
+    {"A", SDL_GAMEPAD_BUTTON_EAST, NO_AXIS, 1, 1, 58, 110, 28}, {"B", SDL_GAMEPAD_BUTTON_SOUTH, NO_AXIS, 1, 1, 110, 58, 28},
+    {"X", SDL_GAMEPAD_BUTTON_NORTH, NO_AXIS, 1, 1, 110, 162, 28}, {"Y", SDL_GAMEPAD_BUTTON_WEST, NO_AXIS, 1, 1, 162, 110, 28},
+    {"ZR", -1, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1, 0, 60, 60, 28}, {"R", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, NO_AXIS, 1, 0, 60, 130, 28},
+    {"RS", SDL_GAMEPAD_BUTTON_RIGHT_STICK, NO_AXIS, 1, 1, 230, 50, 22},
+    {"ZL", -1, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0, 0, 60, 60, 28}, {"L", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, NO_AXIS, 0, 0, 60, 130, 28},
+    {"\xE2\x97\x80", SDL_GAMEPAD_BUTTON_DPAD_LEFT, NO_AXIS, 0, 0, 150, 100, 22}, {"\xE2\x96\xB2", SDL_GAMEPAD_BUTTON_DPAD_UP, NO_AXIS, 0, 0, 195, 55, 22},
+    {"\xE2\x96\xB6", SDL_GAMEPAD_BUTTON_DPAD_RIGHT, NO_AXIS, 0, 0, 240, 100, 22}, {"\xE2\x96\xBC", SDL_GAMEPAD_BUTTON_DPAD_DOWN, NO_AXIS, 0, 0, 195, 145, 22},
+    {"\xE2\x88\x92", SDL_GAMEPAD_BUTTON_BACK, NO_AXIS, 0, 0, -1, 30, 22}, {"+", SDL_GAMEPAD_BUTTON_START, NO_AXIS, 1, 0, -1, 30, 22},
+    {"\xE2\x89\xA1", MENU_KEY, NO_AXIS, 0, 0, -2, 30, 18},      /* the PC settings panel (F1) */
+};
+#define NBTN ((int)(sizeof g_btn / sizeof g_btn[0]))
+#define STICK_PT 62.0f
+#define KNOB_PT 24.0f
+typedef struct { SDL_FingerID finger; int on; float x0, y0, x, y; } TStick;
+static TStick g_move, g_look;
+static SDL_JoystickID g_vid;
+static SDL_Joystick *g_vjoy;
+static int g_touch_shown, g_touch_mode;                   /* mode: 0 auto, 1 on, 2 off */
+static UIView *g_touch_view;
+
+static int touch_mode(void) {                             /* controllers.ini [general] touch_controls */
+    char p[1200], line[512], section[64] = "";
+    int mode = 0;
+    snprintf(p, sizeof p, "%s/config/controllers.ini", g_docs);
+    FILE *f = fopen(p, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        char *s = line;
+        while (*s == ' ' || *s == '\t') s++;
+        if (*s == '[') { snprintf(section, sizeof section, "%s", s); continue; }
+        if (strncasecmp(section, "[general]", 9) || strncasecmp(s, "touch_controls", 14)) continue;
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        for (eq++; *eq == ' '; eq++) {}
+        mode = !strncasecmp(eq, "on", 2) ? 1 : !strncasecmp(eq, "off", 3) ? 2 : 0;
+    }
+    if (f) fclose(f);
+    return mode;
+}
+static int real_pad_count(void) {
+    int n = 0, c = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    for (int i = 0; ids && i < n; i++) if (!SDL_IsJoystickVirtual(ids[i])) c++;
+    SDL_free(ids);
+    return c;
+}
+static void vpad_attach(void) {
+    if (g_vjoy) return;
+    SDL_VirtualJoystickDesc d;
+    SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    d.name = "Witch Time touch controls";
+    g_vid = SDL_AttachVirtualJoystick(&d);
+    g_vjoy = g_vid ? SDL_OpenJoystick(g_vid) : NULL;
+    printf("ios: touch controls %s\n", g_vjoy ? "connected as a controller" : SDL_GetError());
+}
+static void vpad_detach(void) {                           /* so that a real controller becomes player 1 */
+    if (!g_vjoy) return;
+    SDL_CloseJoystick(g_vjoy);
+    SDL_DetachVirtualJoystick(g_vid);
+    g_vjoy = NULL; g_vid = 0;
+}
+static void touch_release_all(void) {
+    for (int i = 0; i < NBTN; i++) {
+        if (g_btn[i].down && g_btn[i].button == MENU_KEY) display_ios_key(SDL_SCANCODE_F1, 0);
+        g_btn[i].down = 0; g_btn[i].finger = 0;
+    }
+    g_move.on = g_look.on = 0;
+}
+static void touch_update_shown(void) {
+    g_touch_mode = touch_mode();
+    int show = g_touch_mode == 1 || (g_touch_mode == 0 && real_pad_count() == 0);
+    if (show == g_touch_shown) return;
+    g_touch_shown = show;
+    if (!show) { touch_release_all(); vpad_detach(); }
+    g_touch_view.hidden = !show;
+    [g_touch_view setNeedsDisplay];
+    printf("ios: touch controls %s\n", show ? "shown" : "hidden (a controller is connected)");
+}
+
+/* the view: points, the safe area's insets taken off the sides */
+static UIEdgeInsets safe(void) { return g_touch_view ? g_touch_view.safeAreaInsets : UIEdgeInsetsZero; }
+static float bx(const TButton *b, float W) {
+    UIEdgeInsets in = safe();
+    if (b->x == -1) return W / 2 + (b->right ? 60 : -60);
+    if (b->x == -2) return W / 2;
+    return b->right ? W - in.right - b->x : in.left + b->x;
+}
+static float by(const TButton *b, float H) {
+    UIEdgeInsets in = safe();
+    return b->bottom ? H - in.bottom - b->y : in.top + b->y;
+}
+static void deflection(float dx, float dy, float *ox, float *oy) {
+    float len = sqrtf(dx * dx + dy * dy), k = len > STICK_PT ? 1.0f / len : 1.0f / STICK_PT;
+    *ox = dx * k; *oy = dy * k;
+}
+@interface WTTouchView : UIView
+@end
+@implementation WTTouchView
+- (void)drawRect:(CGRect)rect {
+    (void)rect;
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    float W = (float)self.bounds.size.width, H = (float)self.bounds.size.height;
+    CGContextSetLineWidth(c, 2);
+    NSDictionary *font = @{NSFontAttributeName: [UIFont boldSystemFontOfSize:15], NSForegroundColorAttributeName: [UIColor colorWithWhite:1 alpha:0.87]};
+    for (int i = 0; i < NBTN; i++) {
+        TButton *b = &g_btn[i];
+        float x = bx(b, W), y = by(b, H), r = b->r;
+        CGRect e = CGRectMake(x - r, y - r, 2 * r, 2 * r);
+        CGContextSetFillColorWithColor(c, (b->down ? [UIColor colorWithWhite:1 alpha:0.53] : [UIColor colorWithWhite:0 alpha:0.2]).CGColor);
+        CGContextFillEllipseInRect(c, e);
+        CGContextSetStrokeColorWithColor(c, [UIColor colorWithWhite:1 alpha:0.6].CGColor);
+        CGContextStrokeEllipseInRect(c, e);
+        NSString *t = [NSString stringWithUTF8String:b->label];
+        CGSize s = [t sizeWithAttributes:font];
+        [t drawAtPoint:CGPointMake(x - s.width / 2, y - s.height / 2) withAttributes:font];
+    }
+    /* the move stick: where the thumb landed, or where it rests (the camera drag is not drawn) */
+    UIEdgeInsets in = safe();
+    float x0 = g_move.on ? g_move.x0 : in.left + STICK_PT + 40, y0 = g_move.on ? g_move.y0 : H - in.bottom - STICK_PT - 40, vx = 0, vy = 0;
+    if (g_move.on) deflection(g_move.x - g_move.x0, g_move.y - g_move.y0, &vx, &vy);
+    CGRect e = CGRectMake(x0 - STICK_PT, y0 - STICK_PT, 2 * STICK_PT, 2 * STICK_PT);
+    CGContextSetFillColorWithColor(c, [UIColor colorWithWhite:0 alpha:0.2].CGColor);
+    CGContextFillEllipseInRect(c, e);
+    CGContextStrokeEllipseInRect(c, e);
+    CGContextSetFillColorWithColor(c, [UIColor colorWithWhite:1 alpha:g_move.on ? 0.53 : 0.33].CGColor);
+    CGContextFillEllipseInRect(c, CGRectMake(x0 + vx * STICK_PT - KNOB_PT, y0 + vy * STICK_PT - KNOB_PT, 2 * KNOB_PT, 2 * KNOB_PT));
+}
+@end
+
+static void send_button(TButton *b, int down) {
+    if (b->button == MENU_KEY) { display_ios_key(SDL_SCANCODE_F1, down); return; }
+    if (!g_vjoy) return;
+    if (b->axis != NO_AXIS) SDL_SetJoystickVirtualAxis(g_vjoy, b->axis, down ? SDL_JOYSTICK_AXIS_MAX : 0);
+    else SDL_SetJoystickVirtualButton(g_vjoy, b->button, down);
+}
+static void send_stick(TStick *s, int axis_x) {
+    float vx = 0, vy = 0;
+    if (s->on) deflection(s->x - s->x0, s->y - s->y0, &vx, &vy);
+    if (!g_vjoy) return;
+    SDL_SetJoystickVirtualAxis(g_vjoy, axis_x, (Sint16)(vx * 32767.0f));
+    SDL_SetJoystickVirtualAxis(g_vjoy, axis_x + 1, (Sint16)(vy * 32767.0f));
+}
+static int touch_event(const SDL_TouchFingerEvent *t, Uint32 type) {
+    if (!g_touch_shown || !g_touch_view) return 0;
+    vpad_attach();
+    float W = (float)g_touch_view.bounds.size.width, H = (float)g_touch_view.bounds.size.height, x = t->x * W, y = t->y * H;
+    if (type == SDL_EVENT_FINGER_DOWN) {
+        TButton *hit = NULL;
+        for (int i = 0; i < NBTN && !hit; i++) {
+            float dx = x - bx(&g_btn[i], W), dy = y - by(&g_btn[i], H), r = g_btn[i].r + 8;     /* a little larger than drawn: fingers are wide */
+            if (dx * dx + dy * dy <= r * r) hit = &g_btn[i];
+        }
+        if (hit) { hit->finger = t->fingerID; hit->down = 1; send_button(hit, 1); }
+        else {
+            TStick *s = x < W / 2 ? &g_move : &g_look;
+            if (!s->on) { s->on = 1; s->finger = t->fingerID; s->x0 = s->x = x; s->y0 = s->y = y; }
+        }
+    } else if (type == SDL_EVENT_FINGER_MOTION) {
+        if (g_move.on && g_move.finger == t->fingerID) { g_move.x = x; g_move.y = y; }
+        if (g_look.on && g_look.finger == t->fingerID) { g_look.x = x; g_look.y = y; }
+    } else {
+        for (int i = 0; i < NBTN; i++) if (g_btn[i].down && g_btn[i].finger == t->fingerID) { g_btn[i].down = 0; send_button(&g_btn[i], 0); }
+        if (g_move.on && g_move.finger == t->fingerID) g_move.on = 0;
+        if (g_look.on && g_look.finger == t->fingerID) g_look.on = 0;
+    }
+    send_stick(&g_move, SDL_GAMEPAD_AXIS_LEFTX);
+    send_stick(&g_look, SDL_GAMEPAD_AXIS_RIGHTX);
+    [g_touch_view setNeedsDisplay];
+    return 1;
+}
+
+/* ---------------------------------------------------------------- the runtime's calls (display.c) */
+void ios_window_made(SDL_Window *w) {                    /* the program's first thread, the window made */
+    static int done;
+    if (done++) return;
+    g_win = w;
+    UIWindow *uw = (__bridge UIWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(w), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, NULL);
+    UIView *root = uw.rootViewController.view ?: uw;
+    if (root) {
+        g_touch_view = [[WTTouchView alloc] initWithFrame:root.bounds];
+        g_touch_view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        g_touch_view.userInteractionEnabled = NO;       /* the touches stay SDL's (finger events): drawn only */
+        g_touch_view.opaque = NO;
+        g_touch_view.backgroundColor = UIColor.clearColor;
+        g_touch_view.contentMode = UIViewContentModeRedraw;
+        g_touch_view.hidden = YES;
+        [root addSubview:g_touch_view];
+    }
+    touch_update_shown();
+    ask_rate();
+}
+int ios_event(const SDL_Event *e) {                      /* every window event first; 1 = taken here */
+    switch (e->type) {
+    case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED:
+        return touch_event(&e->tfinger, e->type);
+    case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_GAMEPAD_REMOVED:
+        touch_update_shown();
+        return 0;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE && !SDL_IsJoystickVirtual(e->gbutton.which)) display_ios_key(SDL_SCANCODE_F1, e->gbutton.down);
+        return 0;
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
+        touch_update_shown();                             /* controllers.ini may have changed meanwhile */
+        return 0;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: case SDL_EVENT_MOUSE_MOTION:
+        return e->button.which == SDL_TOUCH_MOUSEID;     /* SDL's mouse made of the touches: not a mouse */
+    default:
+        return 0;
+    }
+}
+void ios_tick(void) {                                     /* the program's first thread, between events */
+    static Uint64 last;
+    Uint64 now = SDL_GetTicks();
+    if (now - last >= 2000) { last = now; touch_update_shown(); }
+}
+
+/* ---------------------------------------------------------------- the game's files */
+static int has_romfs(void) {
+    char p[1200];
+    snprintf(p, sizeof p, "%s/romfs", g_docs);
+    DIR *d = opendir(p);
+    int n = 0;
+    for (struct dirent *e; d && (e = readdir(d));) { size_t l = strlen(e->d_name); if (l > 4 && !strcasecmp(e->d_name + l - 4, ".pkz")) n++; }
+    if (d) closedir(d);
+    return n > 0;
+}
+static void wait_for_files(void) {                        /* an alert until romfs/ is there; looked for again every second */
+    if (has_romfs()) return;
+    printf("ios: no game data in %s/romfs: waiting for it\n", g_docs);
+    UIWindow *uw = (__bridge UIWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, NULL);
+    NSString *name = NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: @"Witch Time";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"게임 데이터가 없어요"
+        message:[NSString stringWithFormat:@"파일 앱에서 '나의 iPhone > %@' 폴더에 romfs 폴더를 넣어 주세요 (.pkz 파일과 movie 폴더가 든 폴더). 넣으면 1초 안에 시작해요.\n\n자세한 방법은 docs/IOS.md에 있어요.", name]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [uw.rootViewController presentViewController:ac animated:YES completion:nil];
+    Uint64 last = 0;
+    for (;;) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {}
+        Uint64 now = SDL_GetTicks();
+        if (now - last >= 1000) { last = now; if (has_romfs()) break; }
+        SDL_Delay(50);
+    }
+    [ac dismissViewControllerAnimated:NO completion:nil];
+    printf("ios: the game data is there now\n");
+}
+
+/* ---------------------------------------------------------------- main */
+static void mkdirs(const char *rel) {
+    char p[1200];
+    snprintf(p, sizeof p, "%s/%s", g_docs, rel);
+    for (char *s = p + strlen(g_docs) + 1; *s; s++) if (*s == '/') { *s = 0; mkdir(p, 0755); *s = '/'; }
+    mkdir(p, 0755);
+}
+static void read_env_txt(void) {                          /* config/env.txt: KEY=value lines, as a PC's shell sets them */
+    char p[1200], line[2048];
+    snprintf(p, sizeof p, "%s/config/env.txt", g_docs);
+    FILE *f = fopen(p, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *eq = strchr(line, '=');
+        if (line[0] == '#' || !eq || eq == line) continue;
+        *eq = 0;
+        setenv(line, eq + 1, 1);
+        printf("ios: env.txt: %s=%s\n", line, eq + 1);
+    }
+    if (f) fclose(f);
+}
+int main(int argc, char *argv[]) {
+    (void)argc; (void)argv;
+    @autoreleasepool {
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        snprintf(g_docs, sizeof g_docs, "%s", docs.UTF8String);
+        snprintf(g_elf, sizeof g_elf, "%s/game/main.elf", NSBundle.mainBundle.bundlePath.UTF8String);
+    }
+    mkdirs("config"); mkdirs("build/run"); mkdirs("build/userdata"); mkdirs("romfs");
+    {   char log[1200], prev[1200];
+        snprintf(log, sizeof log, "%s/log.txt", g_docs);
+        snprintf(prev, sizeof prev, "%s/log.prev.txt", g_docs);
+        rename(log, prev);                                /* the run before (a crash's log survives a new start) */
+        if (freopen(log, "w", stdout)) { setvbuf(stdout, NULL, _IOLBF, 0); dup2(fileno(stdout), 2); }
+    }
+    printf("ios: Witch Time, data folder %s\n", g_docs);
+    {   task_vm_info_data_t vi;
+        mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+        memset(&vi, 0, sizeof vi);
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n);
+        printf("ios: %llu MB of RAM, %llu MB for this app now; addresses 0x%llx..0x%llx (the game's: 0x7100000000..0x7580000000, reserved)\n",
+               (unsigned long long)(NSProcessInfo.processInfo.physicalMemory >> 20), (unsigned long long)(os_proc_available_memory() >> 20),
+               (unsigned long long)vi.min_address, (unsigned long long)vi.max_address);
+    }
+    snprintf(g_exe, sizeof g_exe, "%s/build/witch-time-game", g_docs);
+    setenv("WT_EXE", g_exe, 1);                           /* plat_posix.c GetModuleFileNameA: <program>/../config is Documents/config */
+    {   char rom[1200];
+        snprintf(rom, sizeof rom, "%s/romfs", g_docs);
+        setenv("WT_ROMFS", rom, 0);
+    }
+    setenv("WT_TITLE", "Witch Time", 0);
+    setenv("WT_VK_MISSING", "warn", 0);
+    {   CGRect nb = UIScreen.mainScreen.nativeBounds;     /* pixels, portrait */
+        int w = (int)nb.size.width, h = (int)nb.size.height;
+        if (w < h) { int t = w; w = h; h = t; }
+        char v[16];
+        snprintf(v, sizeof v, "%d", w); setenv("WT_SCREEN_W", v, 0);
+        snprintf(v, sizeof v, "%d", h); setenv("WT_SCREEN_H", v, 0);
+        printf("ios: screen %dx%d pixels\n", w, h);
+    }
+    read_env_txt();
+    @autoreleasepool {                                  /* the app's data mods (the PC settings rows' text: build_ios.py) to Documents/mods */
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *from = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"mods"];
+        NSString *to = [[NSString stringWithUTF8String:g_docs] stringByAppendingPathComponent:@"mods"];
+        [fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
+        for (NSString *m in [fm contentsOfDirectoryAtPath:from error:nil] ?: @[]) {
+            NSString *dst = [to stringByAppendingPathComponent:m];
+            [fm removeItemAtPath:dst error:nil];
+            if ([fm copyItemAtPath:[from stringByAppendingPathComponent:m] toPath:dst error:nil]) printf("ios: mods/%s from the app\n", m.UTF8String);
+        }
+    }
+    {   char run[1200];
+        snprintf(run, sizeof run, "%s/build/run", g_docs);
+        if (chdir(run)) printf("ios: cannot enter %s\n", run);
+    }
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");   /* dimmed: a first swipe shows it, a second leaves */
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");        /* the touches are the touch controls, not a mouse */
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { printf("ios: SDL cannot start: %s\n", SDL_GetError()); return 1; }
+    /* the game's window, made here so the files can be asked for in it; display.c takes it over ("witchtime.window") */
+    g_win = SDL_CreateWindow("Witch Time", 0, 0, SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!g_win) { printf("ios: no window: %s\n", SDL_GetError()); return 1; }
+    SDL_SetPointerProperty(SDL_GetGlobalProperties(), "witchtime.window", g_win);
+    observe_app();
+    wait_for_files();
+    printf("ios: the game starts (%s)\n", g_elf);
+    fflush(stdout);
+    char *args[] = {g_exe, g_elf, NULL};
+    return wt_host_main(2, args);
+}

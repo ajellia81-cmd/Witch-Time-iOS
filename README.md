@@ -1,3 +1,7 @@
+> **Witch-Time-iOS** — 이 포크는 Witch Time을 iPhone / iPad로 옮긴 iOS 포트예요. 빌드·설치 방법: **[docs/IOS.md](docs/IOS.md)** (한국어).
+> 게임 코드, 게임 데이터, 키는 이 저장소에 없어요. 본인 덤프로 만든 앱은 비공개 저장소에만 두세요.
+> 원본 프로젝트: [Zexyen/Witch-Time](https://github.com/Zexyen/Witch-Time) (GPL-3.0). 아래는 원본의 README예요.
+
 <p align="center">
   <img src="docs/images/witch-time-logo.svg" alt="Witch Time" width="720">
 </p>

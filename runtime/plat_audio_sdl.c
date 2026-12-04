@@ -73,6 +73,22 @@ static bool audio_init(void) {
     return SDL_InitSubSystem(SDL_INIT_AUDIO);
 }
 
+#ifdef WT_IOS
+/* [witchtime] iOS: every open output, so the host can stop them all while the app is away and start them again
+ * (runtime/ios/wt_ios.m; iOS takes the audio session from an app in the background) */
+static WaveOut *g_open_out[16];
+static volatile int g_audio_held;
+static void out_track(WaveOut *w, int add) {
+    for (int i = 0; i < 16; i++) if (add ? !g_open_out[i] : g_open_out[i] == w) { g_open_out[i] = add ? w : NULL; return; }
+}
+void plat_audio_hold(int on) {
+    g_audio_held = on;
+    for (int i = 0; i < 16; i++) if (g_open_out[i]) {
+        if (on) SDL_PauseAudioStreamDevice(g_open_out[i]->stream); else SDL_ResumeAudioStreamDevice(g_open_out[i]->stream);
+    }
+    printf("nn::audio: %s\n", on ? "held (the app is not in the foreground)" : "playing again");
+}
+#endif
 MMRESULT waveOutOpen(HWAVEOUT *out, UINT dev, const WAVEFORMATEX *f, DWORD_PTR cb, DWORD_PTR inst, DWORD flags) {
     (void)dev; (void)inst;
     *out = NULL;
@@ -86,6 +102,10 @@ MMRESULT waveOutOpen(HWAVEOUT *out, UINT dev, const WAVEFORMATEX *f, DWORD_PTR c
     SDL_AudioSpec spec = { SDL_AUDIO_S16LE, f->nChannels, (int)f->nSamplesPerSec };
     w->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, pull, w);
     if (!w->stream) { printf("nn::audio: no SDL playback device: %s\n", SDL_GetError()); SDL_DestroyMutex(w->lock); SDL_free(w); return MMSYSERR_NODRIVER; }
+#ifdef WT_IOS
+    out_track(w, 1);
+    if (!g_audio_held)
+#endif
     SDL_ResumeAudioStreamDevice(w->stream);           /* waveOutOpen plays at once (SDL opens paused) */
     printf("nn::audio: SDL audio %s, %d Hz, %d channels\n", SDL_GetCurrentAudioDriver(), spec.freq, spec.channels);
     *out = (HWAVEOUT)w;
@@ -132,6 +152,9 @@ MMRESULT waveOutGetPosition(HWAVEOUT h, MMTIME *t, UINT n) {
 }
 MMRESULT waveOutClose(HWAVEOUT h) {
     WaveOut *w = (WaveOut *)h;
+#ifdef WT_IOS
+    out_track(w, 0);
+#endif
     SDL_DestroyAudioStream(w->stream);
     SDL_DestroyMutex(w->lock);
     SDL_free(w);
