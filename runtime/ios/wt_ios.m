@@ -439,6 +439,11 @@ int main(int argc, char *argv[]) {
     }
     setenv("WT_TITLE", "Witch Time", 0);
     setenv("WT_VK_MISSING", "warn", 0);
+    /* the first-start preparation of every shader (nvn_vk_m4.c) took the app to 4.9 GB on an iPhone 18 Pro Max, where
+     * iOS ends it at about 6: on iOS the shaders are made as the game asks for them (shader_wait = skip), with two
+     * workers. config/env.txt WT_VK_PREP=1 turns the preparation on again */
+    setenv("WT_VK_PREP", "0", 0);
+    setenv("WT_VK_WORKERS", "2", 0);
     {   CGRect nb = UIScreen.mainScreen.nativeBounds;     /* pixels, portrait */
         int w = (int)nb.size.width, h = (int)nb.size.height;
         if (w < h) { int t = w; w = h; h = t; }

@@ -210,6 +210,25 @@ SDKA = ['nvnTextureBuilderGetRawStorageClass', 'nvnTextureBuilderGetSparseTileLa
         'format_count', 'format_table', 'texture_layout', 'vt_hal_gm200', 'vt_nvgpu_device']
 
 
+def restamp(obj):
+    """Objects restored from the lift cache (a tar) have times other than the ones wtbuild's _stamps.json recorded (it
+    compares them to the nanosecond), so every file was compiled again (33 min). An object still beside its stamp gets
+    the stamp's time back; a changed C source is still caught by wtbuild (its size, time and SHA-256)."""
+    p = os.path.join(obj, '_stamps.json')
+    if not os.path.exists(p):
+        return
+    import json
+    st = json.load(open(p))
+    n = 0
+    for name, s in st.items():
+        o = os.path.join(obj, name[:-2] + '.obj')
+        if isinstance(s, dict) and os.path.exists(o) and s.get('obj'):
+            t = int(s['obj'])
+            os.utime(o, ns=(t, t))
+            n += 1
+    log('game: %d compiled objects kept from the cache' % n)
+
+
 def step_game(repo, dump, jobs, check):
     wt = wtbuild()
     exefs = os.path.join(repo, 'targets', 'exefs')
@@ -237,6 +256,7 @@ def step_game(repo, dump, jobs, check):
     else:
         log('game: the lift is up to date (%s)' % key)
     env = dict(os.environ, LLVM_ROOT=os.path.dirname(os.path.dirname(clang())))
+    restamp(os.path.join(repo, 'build', 'obj_ios'))
     run([wt, 'compile', '--target', 'ios', '--jobs', str(jobs), '--repo', repo], env=env)
     # (wtbuild text, the PC settings rows' text in the game's languages, decodes ui_000.pkz with the game's own Kraken
     # decoder by running the game: not on the build machine. The rows keep their English labels on iOS for now.)
