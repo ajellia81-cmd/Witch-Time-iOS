@@ -55,6 +55,8 @@ build/wtbuild extract <기본판.nsp|.xci> <업데이트-1.2.0.nsp> --keys <prod
    **Contents: Read and write** 권한으로 만든 토큰을, `Witch-Time-iOS` → Settings → Secrets and variables → Actions에
    **`PRIVATE_REPO_TOKEN`** 이름으로 넣어요.
 3. **빌드**: `Witch-Time-iOS` → **Actions → iOS build → Run workflow**에서 mode를 **`ipa`**로 골라요.
+   **runner**는 기본 `macos-15`(Apple Silicon)예요. 빌드가 "queued"에서 15분 넘게 안 움직이다가 취소되면(GitHub의 Apple Silicon 서버가
+   모자랄 때) `macos-15-intel`로 다시 돌려요. 만들어지는 앱은 같아요.
    첫 빌드는 게임 코드를 lift하고 컴파일하느라 오래 걸려요(한 시간 이상). 결과는 비공개 저장소의 릴리스 `cache`에 저장돼서
    다음 빌드부터는 빨라요.
 4. **받기**: `Witch-Time-iOS-private` → Releases → **`latest`**에서 `WitchTime.ipa`를 받아요(빌드할 때마다 바뀌어요).
