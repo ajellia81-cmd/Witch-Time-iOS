@@ -311,6 +311,52 @@ static int touch_event(const SDL_TouchFingerEvent *t, Uint32 type) {
     return 1;
 }
 
+/* ---------------------------------------------------------------- the shaders' progress line
+ * At its first start the game makes several thousand shaders (ExecStartupShader) behind a black screen, minutes on an
+ * iPhone (MoltenVK has every pipeline made by Metal). A line over the game says how many are made; it goes once nothing
+ * new has come for 4 s after the first 50, and then stays away for the rest of the run (shaders made during play are
+ * not announced). */
+void nvn_vk_shader_jobs(long long *queued, long long *done);      /* nvn_vk_draw.c */
+static UILabel *g_prep_label;
+static void prep_label_make(UIView *root) {
+    g_prep_label = [[UILabel alloc] initWithFrame:CGRectZero];
+    g_prep_label.textColor = UIColor.whiteColor;
+    g_prep_label.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+    g_prep_label.textAlignment = NSTextAlignmentCenter;
+    g_prep_label.numberOfLines = 2;
+    g_prep_label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    g_prep_label.layer.cornerRadius = 10;
+    g_prep_label.clipsToBounds = YES;
+    g_prep_label.hidden = YES;
+    g_prep_label.translatesAutoresizingMaskIntoConstraints = NO;
+    [root addSubview:g_prep_label];
+    [NSLayoutConstraint activateConstraints:@[
+        [g_prep_label.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
+        [g_prep_label.bottomAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.bottomAnchor constant:-24],
+        [g_prep_label.widthAnchor constraintEqualToConstant:460], [g_prep_label.heightAnchor constraintEqualToConstant:58]]];
+}
+static void prep_label_tick(void) {
+    static int finished;
+    static long long last_done = -1;
+    static Uint64 last_change, t0;
+    if (finished || !g_prep_label) return;
+    long long q = 0, d = 0;
+    nvn_vk_shader_jobs(&q, &d);
+    Uint64 now = SDL_GetTicks();
+    if (!t0) t0 = now;
+    if (d != last_done) { last_done = d; last_change = now; }
+    if (d >= 50 && now - last_change > 4000) {
+        finished = 1;
+        g_prep_label.hidden = YES;
+        printf("ios: start-up shaders: %lld made in %llu s; the progress line is gone\n", d, (unsigned long long)(now - t0) / 1000);
+        return;
+    }
+    if (q == 0 && d == 0) return;
+    unsigned sec = (unsigned)((now - t0) / 1000);
+    g_prep_label.text = [NSString stringWithFormat:@"셰이더 준비 중… %lld개 완료 (%u분 %02u초)\n첫 실행만 오래 걸려요. 앱을 나가지 마세요.", d, sec / 60, sec % 60];
+    g_prep_label.hidden = NO;
+}
+
 /* ---------------------------------------------------------------- the runtime's calls (display.c) */
 void ios_window_made(SDL_Window *w) {                    /* the program's first thread, the window made */
     static int done;
@@ -327,6 +373,7 @@ void ios_window_made(SDL_Window *w) {                    /* the program's first 
         g_touch_view.contentMode = UIViewContentModeRedraw;
         g_touch_view.hidden = YES;
         [root addSubview:g_touch_view];
+        prep_label_make(root);
     }
     touch_update_shown();
     ask_rate();
@@ -354,6 +401,8 @@ void ios_tick(void) {                                     /* the program's first
     static Uint64 last;
     Uint64 now = SDL_GetTicks();
     if (now - last >= 2000) { last = now; touch_update_shown(); }
+    static Uint64 last_prep;
+    if (now - last_prep >= 250) { last_prep = now; prep_label_tick(); }
 }
 
 /* ---------------------------------------------------------------- the game's files */
@@ -443,7 +492,7 @@ int main(int argc, char *argv[]) {
      * iOS ends it at about 6: on iOS the shaders are made as the game asks for them (shader_wait = skip), with two
      * workers. config/env.txt WT_VK_PREP=1 turns the preparation on again */
     setenv("WT_VK_PREP", "0", 0);
-    setenv("WT_VK_WORKERS", "2", 0);
+    setenv("WT_VK_WORKERS", "3", 0);
     {   CGRect nb = UIScreen.mainScreen.nativeBounds;     /* pixels, portrait */
         int w = (int)nb.size.width, h = (int)nb.size.height;
         if (w < h) { int t = w; w = h; h = t; }

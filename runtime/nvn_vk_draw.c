@@ -7350,6 +7350,11 @@ static void pcache_save(void) {
 }
 #endif
 #include "nvn_vk_wd.c"                             /* session 12: the freeze watchdog (wd_start / wd_stop) */
+#ifdef WT_IOS
+/* [witchtime] iOS: the shaders the game has asked for and those made so far, for the host's progress line while the game
+ * makes its start-up shaders behind a black screen (runtime/ios/wt_ios.m) */
+void nvn_vk_shader_jobs(long long *queued, long long *done) { *queued = (long long)g_jq_queued; *done = (long long)g_jq_done; }
+#endif
 static void vkd_init(void) {
 #define X(n) n = (PFN_##n)vkGetDeviceProcAddr(V.device, #n); if (!n) vkd_fail("the device has no " #n);
     VKD(X)
