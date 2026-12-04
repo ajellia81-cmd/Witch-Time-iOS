@@ -284,7 +284,12 @@ def step_runtime(repo, jobs):
     # (-D_FORTIFY_SOURCE=0: the iOS SDK turns on Darwin's checked string functions, which end the app when a size passed is
     # larger than its buffer even if what is written fits; the runtime was written without them: the SMO iOS port's finding)
     # the host: as wtbuild's build_runtime for macOS (runtime/split in place of the player's tables)
-    hflags = base + ['-I', os.path.join(rt, 'posix'), '-I', os.path.join(rt, 'macos')]
+    # sdklift_install.h (from lifter/sdklift_install.txt, written by the tables step) in a folder of its own, as wtbuild's
+    # install_inc: the rest of runtime/gen is the player's tables, which the host sees through runtime/split
+    inc = os.path.join(obj_dir, 'inc')
+    os.makedirs(inc, exist_ok=True)
+    shutil.copy(os.path.join(gen, 'sdklift_install.h'), inc)
+    hflags = base + ['-I', os.path.join(rt, 'posix'), '-I', os.path.join(rt, 'macos'), '-I', inc]
     for d in ('split', '', 'gen_static', 'third_party/rl_achievements/include', 'third_party/rl_achievements/third_party/cjson',
               'third_party/rl_achievements/third_party/rcheevos/include', 'third_party/rl_achievements/third_party/rcheevos/src'):
         hflags += ['-I', os.path.join(rt, d)]

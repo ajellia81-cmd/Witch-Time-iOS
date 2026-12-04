@@ -1,5 +1,5 @@
-#ifdef __ANDROID__
-#include "gl_android.h"          /* no desktop GL header in the NDK */
+#if defined(__ANDROID__) || defined(WT_IOS)
+#include "gl_android.h"          /* no desktop GL header in the NDK, none on iOS */
 #else
 /* Linux build only: Mesa's gl.h declares these GL 1.2 / 1.3 functions, which nvn_gl.c defines itself as pointers it
  * loads (Windows' gl.h stops at 1.1); the system's declarations get other names */
