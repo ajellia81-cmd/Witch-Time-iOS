@@ -392,7 +392,7 @@ def step_app(repo, host_objs, check):
     gdir = os.path.join(app, 'game')                      # main.elf and sdk.elf: the runtime maps their data (boot.c, hostrt.c)
     os.makedirs(gdir)
     exefs = os.path.join(repo, 'targets', 'exefs')
-    for n in ('main.elf', 'sdk.elf', 'subsdk0.elf'):
+    for n in ('main.elf', 'sdk.elf', 'subsdk0.elf', 'main.npdm'):      # main.npdm: the main thread's stack size (boot.c)
         if os.path.exists(os.path.join(exefs, n)):
             shutil.copy(os.path.join(exefs, n), gdir)
     if os.path.isdir(os.path.join(BUILD, 'mods')) and not check:
