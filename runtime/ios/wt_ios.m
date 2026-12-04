@@ -402,7 +402,14 @@ void ios_tick(void) {                                     /* the program's first
     Uint64 now = SDL_GetTicks();
     if (now - last >= 2000) { last = now; touch_update_shown(); }
     static Uint64 last_prep;
-    if (now - last_prep >= 250) { last_prep = now; prep_label_tick(); }
+    if (now - last_prep >= 250) {
+        last_prep = now;
+        /* SDL puts its Metal view (the Vulkan surface) into the window's view after ours were added, over them: the
+         * touch controls and the progress line are brought back to the front */
+        UIView *root = g_touch_view.superview;
+        if (root && root.subviews.lastObject != g_prep_label) { [root bringSubviewToFront:g_touch_view]; [root bringSubviewToFront:g_prep_label]; }
+        prep_label_tick();
+    }
 }
 
 /* ---------------------------------------------------------------- the game's files */
