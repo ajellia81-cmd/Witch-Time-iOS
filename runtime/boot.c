@@ -431,7 +431,9 @@ static int b3_main(int argc, char **argv) {
 #undef WaitForSingleObject
 }
 
+#ifndef WT_IOS      /* [witchtime] iOS: the app's main is runtime/ios/wt_ios.m (SDL's, inside UIKit), which calls wt_host_main */
 int main(int argc, char **argv) { return b3_main(argc, argv); }
+#endif
 
 /* [witchtime] the same entry in libwitchtime.so (tools/wtbuild/src/link.rs, Linux): the Witch Time launcher (launcher/) loads it
  * and calls this to run the game in its own process and window (display.c takes the launcher's window) */
