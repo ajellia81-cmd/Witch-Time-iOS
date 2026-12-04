@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# wtbuild.exe for Windows from this repository's source, as release "tools" (WitchTime-wtbuild-windows.zip): what a PC
+# needs to extract the player's own NSP / XCI for the iOS build (docs/IOS.md, step 1). No game data, no keys.
+name: wtbuild for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["tools/wtbuild/**", ".github/workflows/wtbuild-windows.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            tools/wtbuild/target
+          key: wtbuild-win-${{ hashFiles('tools/wtbuild/Cargo.lock', 'tools/wtbuild/src/**', 'tools/wtbuild/build.rs') }}
+          restore-keys: wtbuild-win-
+      - name: Build
+        shell: bash
+        run: cargo build --release --manifest-path tools/wtbuild/Cargo.toml
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/wtbuild | Out-Null
+          Copy-Item tools/wtbuild/target/release/wtbuild.exe dist/wtbuild/
+          Copy-Item LICENSE dist/wtbuild/LICENSE.txt
+          Compress-Archive -Path dist/wtbuild/* -DestinationPath WitchTime-wtbuild-windows.zip -Force
+      - name: Release "tools"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view tools >/dev/null 2>&1 || gh release create tools --title "wtbuild for Windows" --notes "wtbuild.exe built from this repository's source (GPL-3.0): extracts your own NSP / XCI for the iOS build (docs/IOS.md). No game data, no keys." >/dev/null
+          gh release upload tools WitchTime-wtbuild-windows.zip --clobber
+          gh release edit tools --notes "wtbuild.exe built $(date -u +%Y-%m-%dT%H:%MZ) from ${GITHUB_SHA::7} (GPL-3.0): extracts your own NSP / XCI for the iOS build (docs/IOS.md). No game data, no keys."
