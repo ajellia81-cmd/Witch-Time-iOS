@@ -82,16 +82,27 @@ jobs:
         run: |
           if [ -z "$GH_TOKEN" ]; then echo "::error::the secret PRIVATE_REPO_TOKEN is missing (docs/IOS.md)"; exit 1; fi
           mkdir -p build/private
-          gh release download dump -R "$PRIVATE_REPO" -p dump.zip -D build/private --clobber
-          unzip -q -o build/private/dump.zip -d build/private/unz
-          # the zip holds exefs/ (main, sdk, ...), at its top or one or two folders down
-          m=$(find build/private/unz -maxdepth 4 -path '*exefs/main' -type f | head -1)
-          [ -n "$m" ] || { echo "::error::dump.zip has no exefs/main (docs/IOS.md)"; exit 1; }
-          d=$(dirname "$(dirname "$m")")
-          rm -rf build/dump && mkdir -p build && mv "$d" build/dump
+          rm -rf build/dump
+          if gh release download dump -R "$PRIVATE_REPO" -p dump.zip -D build/private --clobber 2>/dev/null; then
+            unzip -q -o build/private/dump.zip -d build/private/unz
+            # the zip holds exefs/ (main, sdk, ...), at its top or one or two folders down
+            m=$(find build/private/unz -maxdepth 4 -path '*exefs/main' -type f | head -1)
+            [ -n "$m" ] || { echo "::error::dump.zip has no exefs/main (docs/IOS.md)"; exit 1; }
+            mkdir -p build && mv "$(dirname "$(dirname "$m")")" build/dump
+            KEYSRC=build/private/dump.zip
+          else
+            # no release "dump": the private repository's own files, dump/exefs and dump/romfs/ui_000.pkz.partNN
+            git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${PRIVATE_REPO}.git" build/private/repo
+            [ -f build/private/repo/dump/exefs/main ] || { echo "::error::the private repository has neither a release \"dump\" nor dump/exefs/main (docs/IOS.md)"; exit 1; }
+            mkdir -p build/dump/romfs
+            cp -R build/private/repo/dump/exefs build/dump/
+            if ls build/private/repo/dump/romfs/ui_000.pkz.part* >/dev/null 2>&1; then cat build/private/repo/dump/romfs/ui_000.pkz.part* > build/dump/romfs/ui_000.pkz; fi
+            if [ -f build/private/repo/icon.png ]; then cp build/private/repo/icon.png build/private/icon.png; fi
+            KEYSRC=build/dump/exefs/main
+          fi
           ls -la build/dump build/dump/exefs
-          echo "DUMP_KEY=$(python3 tools/ios/cache_key.py build/private/dump.zip)" >> "$GITHUB_ENV"
-          rm -rf build/private/unz build/private/dump.zip
+          echo "DUMP_KEY=$(python3 tools/ios/cache_key.py "$KEYSRC")" >> "$GITHUB_ENV"
+          rm -rf build/private/unz build/private/dump.zip build/private/repo
           if gh release download dump -R "$PRIVATE_REPO" -p icon.png -D build/private --clobber 2>/dev/null || gh api "repos/$PRIVATE_REPO/contents/icon.png" -H "Accept: application/vnd.github.raw" > build/private/icon.png 2>/dev/null; then [ -s build/private/icon.png ] && echo "WT_ICON=$PWD/build/private/icon.png" >> "$GITHUB_ENV"; fi; true
 
       - name: Lift cache (private repository)
