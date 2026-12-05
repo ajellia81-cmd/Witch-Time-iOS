@@ -69,6 +69,7 @@ static void app_hold(const char *why) {                   /* main thread */
     {   long long a, b;                                 /* (as SMO-iOS) the first start's shaders: the game's sound is left
                                                          * alone (held at its first frame, silent), so that iOS's audio session
                                                          * stays on for the silent sound that keeps the app running */
+        if (!nvn_vk_prep_progress(&a, &b)) { void nvn_vk_ios_report(void); nvn_vk_ios_report(); }      /* the run's GPU report (iOS ends apps without an exit) */
         if (nvn_vk_prep_progress(&a, &b)) printf("ios: the first start's shaders go on; the sound is left on (silent)\n");
         else plat_audio_hold(1);
     }
@@ -706,7 +707,10 @@ int main(int argc, char *argv[]) {
      * new driver makes it again. config/env.txt WT_VK_PREP=0 / WT_VK_WARM=0 turn either off */
     mem_watch_start();
     setenv("WT_VK_PREP_WORKERS", "2", 0);
-    setenv("WT_VK_WORKERS", "4", 0);       /* pipelines of a new area: 191 draws left out for half a second with 3 (A20 Pro: 6 cores) */
+    setenv("WT_VK_WORKERS", "4", 0);
+    setenv("WT_VK_CLOUD_SCALE", "1.5", 0);   /* the clouds' volumetric pass (tessellated) at 1.5 x its 520x360, not 4 x (2.77 x the scene's 1.47) */
+    setenv("WT_VK_GPUTIME", "1", 0);         /* GPU time per frame and per pass, in the report written when the app leaves the screen */
+    setenv("WT_VK_PASSTIME", "1", 0);       /* pipelines of a new area: 191 draws left out for half a second with 3 (A20 Pro: 6 cores) */
     {   CGRect nb = UIScreen.mainScreen.nativeBounds;     /* pixels, portrait */
         int w = (int)nb.size.width, h = (int)nb.size.height;
         if (w < h) { int t = w; w = h; h = t; }

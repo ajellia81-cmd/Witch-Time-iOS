@@ -1304,6 +1304,9 @@ static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
     if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
     FILE *fp = fopen(vkc_file("pipes.bin"), "ab");
     if (fp) { fwrite(&r, 1, sizeof r, fp); fclose(fp); }
+    {   static volatile LONG n; LONG c = InterlockedIncrement(&n);      /* [witchtime] the list grows: said now and then */
+        if (c == 1 || c % 50 == 0) printf("nvn_vk: pipes.bin: %ld pipelines added in this run (made ahead at the next start)%s\n", (long)c, fp ? "" : " -- the file could not be opened!");
+    }
 }
 
 /* ---- prediction: pass signatures seen so far, and the stage pairs the game handed over */
@@ -2448,12 +2451,18 @@ static void prewarm_start(void) {
         g_pw_rec = malloc((size_t)n + 1);
         g_pw_n = (int)(fread(g_pw_rec, sizeof(PipeRec), (size_t)n / sizeof(PipeRec), fp));
         fclose(fp);
-        int kept = 0;
+        int kept = 0, raw = g_pw_n, badm = 0, dup = 0, nolay = 0;
         qsort(g_pw_rec, (size_t)g_pw_n, sizeof(PipeRec), piperec_cmp);
+        for (int i = 0; i < g_pw_n; i++) {          /* [witchtime] why entries are not kept (the list stayed at 134 over several runs on iOS) */
+            if (g_pw_rec[i].magic != PIPEREC_MAGIC) badm++;
+            else if (i && !memcmp(&g_pw_rec[i - 1], &g_pw_rec[i], sizeof(PipeRec))) dup++;
+            else if (!g_pw_rec[i].compute && !(D.has_vids ? !pkey_vlay(&g_pw_rec[i].k) : vlay_of(pkey_vlay(&g_pw_rec[i].k)) != NULL)) nolay++;
+        }
         /* finding 116: a key with a vertex layout only on a GPU without dynamic vertex input (and one it knows), a key without one only with it */
         for (int i = 0; i < g_pw_n; i++) if (g_pw_rec[i].magic == PIPEREC_MAGIC && (!kept || memcmp(&g_pw_rec[kept - 1], &g_pw_rec[i], sizeof(PipeRec)))
                                             && (g_pw_rec[i].compute || (D.has_vids ? !pkey_vlay(&g_pw_rec[i].k) : vlay_of(pkey_vlay(&g_pw_rec[i].k)) != NULL))) g_pw_rec[kept++] = g_pw_rec[i];
         g_pw_n = kept;
+        printf("nvn_vk: pipes.bin: %d entries in the file, %d kept; left out: %d of another build, %d twice, %d whose vertex layout is not in vlayouts.bin (%ld layouts there)\n", raw, kept, badm, dup, nolay, (long)g_nvlay);
     } else printf(ahead ? "nvn_vk: no ../cache/vk/pipes.bin: a first run on this PC; stages and pipelines are made when the game hands its programs over\n" : "nvn_vk: WT_VK_PREWARM=0: the pipeline list of earlier runs is not read\n");
     SYSTEM_INFO si;
     GetSystemInfo(&si);

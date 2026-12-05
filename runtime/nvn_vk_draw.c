@@ -7538,6 +7538,10 @@ static void gputimes_dump(void) {
     for (int i = 0; i < FRSTAT_N && i <= g_cur_frame; i++) if (g_fr_gpu[i] > 0) fprintf(f, "%d %.3f\n", i, (double)g_fr_gpu[i]);
     fclose(f);
 }
+static void frstat_report(void);
+#ifdef WT_IOS
+void nvn_vk_ios_report(void) { frstat_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
+#endif
 static void frstat_report(void) {
     gputimes_dump(); passwhy_report();
     static float g[FRSTAT_N], w[FRSTAT_N];
