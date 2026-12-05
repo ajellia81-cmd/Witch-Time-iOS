@@ -72,7 +72,9 @@ static VkPipelineCache g_pcache;
  * 880 ms each, its compiler process on 1.2 cores), and what several PROCESSES compile at once each keeps in a cache file
  * of its own that a later run does not read (12 processes: 246 s for 7,662 stages, and a lone process then compiled them
  * again). About 160 ms a stage, once per macOS version; a marker in the cache folder says it is done. */
-static int g_warm, g_warm_nvs, g_warm_last_r;
+static int g_warm, g_warm_nvs;
+static CRITICAL_SECTION g_ww_lock;                 /* [witchtime] the warm pass: the vertex stages made for the compiles, the list of failures */
+static _Thread_local int t_warm_r;              /* [witchtime] the VkResult of this thread's last compile made ahead */
 static volatile long long g_warm_left = -1;      /* [witchtime] compiles still failing at the end (-1: not finished) */
 static LONG64 g_warm_n, g_warm_fail, g_warm_skip, g_warm_tk, g_warm_total;
 static struct VStage *g_warm_vs[256];
@@ -1273,7 +1275,7 @@ whole:;
     static volatile LONG nfail;
     VkResult r = fail_test("WT_VK_FAILPIPE", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : vkCreateGraphicsPipelines(V.device, p->warm ? VK_NULL_HANDLE : g_pcache, 1, &gi, NULL, &p->p);      /* [witchtime] warm_main: Metal's own cache keeps the compile; MoltenVK's pipeline cache would hold every one in memory (SMO-iOS: 1.5 -> 3.4 GB) */
     if (p->warm) {                                 /* [witchtime] warm_main: made for the driver's cache of compiled stages only */
-        g_warm_last_r = (int)r;                    /* pipe_warm says why */
+        t_warm_r = (int)r;                         /* pipe_warm says why */
         if (r == VK_SUCCESS) vkDestroyPipeline(V.device, p->p, NULL);
         vkDestroyPipelineLayout(V.device, p->layout, NULL);
         for (int i = 0; i < 2; i++) vkDestroyDescriptorSetLayout(V.device, p->dl[i], NULL);
@@ -1447,13 +1449,14 @@ static const struct { uint8_t ncolor, blend_on, blend[6]; uint32_t chanmask; } g
 };
 #define WARM_NPASS ((int)(sizeof g_warm_pass / sizeof g_warm_pass[0]))
 static int pipe_warm(VStage *fs, int pass) {      /* 0 compiled, 3 no vertex stage for its inputs, 4 the pipeline refused */
-    static Pipe p;
+    Pipe p;
     VStage *vs = NULL;
+    EnterCriticalSection(&g_ww_lock);
     for (int i = 0; i < g_warm_nvs; i++) if (g_warm_vs[i]->out_attr == fs->in_attr) vs = g_warm_vs[i];
     if (!vs) {                                     /* the vertex stage that writes exactly what this stage reads (all of them vec4, as mx_translate declares them) */
         char src[2600], *d = src;
         uint64_t h;
-        if (g_warm_nvs == 256) return 3;
+        if (g_warm_nvs == 256) { LeaveCriticalSection(&g_ww_lock); return 3; }
         d += sprintf(d, "#version 450\n");
         for (unsigned n = 0; n < 32; n++) if (fs->in_attr >> n & 1) d += sprintf(d, "layout(location = %u) out vec4 out_attr%u;\n", n, n);
         d += sprintf(d, "void main() {\n    gl_Position = vec4(0.0);\n");
@@ -1462,9 +1465,10 @@ static int pipe_warm(VStage *fs, int pass) {      /* 0 compiled, 3 no vertex sta
         vs = calloc(1, sizeof *vs);
         vs->out_attr = fs->in_attr; vs->ok = 1; vs->state = 2;
         vs->mod = module_from_glsl(0, src, "the vertex stage of a compile made ahead", &h);
-        if (!vs->mod) { free(vs); return 3; }
+        if (!vs->mod) { free(vs); LeaveCriticalSection(&g_ww_lock); return 3; }
         g_warm_vs[g_warm_nvs++] = vs;
     }
+    LeaveCriticalSection(&g_ww_lock);
     memset(&p, 0, sizeof p);
     PKey *k = &p.k;
     k->ncolor = g_warm_pass[pass].ncolor; if (k->ncolor) k->cfmt[0] = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
@@ -1474,15 +1478,62 @@ static int pipe_warm(VStage *fs, int pass) {      /* 0 compiled, 3 no vertex sta
     p.vs = vs; p.fs = fs; p.warm = 1;
     LONG64 t0 = tk();
     pipe_build(&p);
-    g_warm_tk += tk() - t0;
-    if (g_warm_last_r != 0) return 4;
-    g_warm_n++;
+    InterlockedAdd64(&g_warm_tk, tk() - t0);
+    if (t_warm_r != 0) return 4;
+    InterlockedIncrement64(&g_warm_n);
     return 0;
 }
 static int warm_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+/* [witchtime] the warm pass's workers: each takes the next compile of the list */
+static struct { uint64_t *vh; int n; volatile LONG64 next, cur[8]; LONG64 *why; } g_ww;
+static volatile LONG g_ww_said;
+static int warm_one_next(int k) {                  /* 0: nothing left */
+    LONG64 i = InterlockedIncrement64(&g_ww.next) - 1;
+    if (i >= g_warm_total || g_m4_quit) { g_ww.cur[k] = INT64_MAX; return 0; }
+    g_ww.cur[k] = i;
+    int n = g_ww.n, pass = (int)(i / n), w = 0;
+    uint64_t h1 = g_ww.vh[i % n];
+    StageRec r;
+    VkShaderModule mod;
+    VStage *v, t;
+    EnterCriticalSection(&g_sh_lock);
+    for (v = g_vh[h1 & 4095]; v; v = v->next_h) if (v->h == h1 && v->stage == 1) break;
+    LeaveCriticalSection(&g_sh_lock);
+    if (v && v->warm && !pass) { InterlockedIncrement64(&g_warm_skip); g_ww.cur[k] = INT64_MAX; return 1; }      /* a pipeline of the game was made with it (for which pass is not known: the later rounds take every stage) */
+    if (!stage_rec_read(1, h1, &r)) w = 1;
+    else if (!(mod = module_from_spv(r.spv))) w = 2;
+    else {
+        memset(&t, 0, sizeof t);
+        vstage_from_rec(&t, &r, h1, mod);
+        t.stage = 1; t.state = 2;
+        w = pipe_warm(&t, pass);
+        vkDestroyShaderModule(V.device, mod, NULL);
+    }
+    if (w) {
+        InterlockedIncrement64(&g_warm_fail);
+        EnterCriticalSection(&g_ww_lock);
+        g_ww.why[w]++;
+        FILE *ff = fopen(vkc_file("warm_failed.txt"), "ab"); if (ff) { fprintf(ff, "%016llx %d %d\n", (unsigned long long)h1, pass, w); fclose(ff); }
+        LeaveCriticalSection(&g_ww_lock);
+        if (InterlockedIncrement(&g_ww_said) <= 8) { if (w == 4) printf("nvn_vk_warm: stage %016llx, pass %d: the pipeline was refused (VkResult %d)\n", (unsigned long long)h1, pass, t_warm_r); else printf("nvn_vk_warm: stage %016llx, pass %d: %s\n", (unsigned long long)h1, pass, w == 1 ? "its record could not be read" : w == 2 ? "no SPIR-V file" : "no vertex stage for its inputs"); }
+    }
+    g_ww.cur[k] = INT64_MAX;
+    return 1;
+}
+static DWORD WINAPI warm_worker(void *arg) {
+    int k = (int)(intptr_t)arg;
+#ifndef WT_IOS
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+#endif
+    while (warm_one_next(k)) {}
+    return 0;
+}
 static DWORD WINAPI warm_main(void *arg) {
     (void)arg;
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+#ifndef WT_IOS
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);      /* (iOS: the game is held for it; the lowest priority all but stopped it in the background) */
+#endif
+    InitializeCriticalSection(&g_ww_lock);
     while (!g_m4_quit && g_prep_thread && g_prep_state != 2 && g_prep_state != 3) Sleep(500);      /* after the preparation: its records are what is compiled */
     char pat[300];
     WIN32_FIND_DATAA fd;
@@ -1520,36 +1571,35 @@ static DWORD WINAPI warm_main(void *arg) {
     if (start) { g_warm_skip += start; printf("nvn_vk_warm: goes on from compile %lld of %lld (an earlier run stopped there)\n", (long long)start, (long long)g_warm_total); }
     else DeleteFileA(vkc_file("warm_failed.txt"));
     LONG64 last_save = tk();
-    int nsaid = 0;
 #define WARM_SAVE(i_) do { FILE *f_ = fopen(vkc_file("warm_done.txt"), "wb"); if (f_) { fprintf(f_, "%s %d %lld\n", mname, n, (long long)(i_)); fclose(f_); } } while (0)
-    for (LONG64 i = start; i < g_warm_total && !g_m4_quit; i++) {      /* every stage for the first pass, then every stage for the second ... */
-        int pass = (int)(i / n), w = 0;
-        uint64_t h1 = vh[i % n];
-        StageRec r;
-        VkShaderModule mod;
-        VStage *v, t;
-        EnterCriticalSection(&g_sh_lock);
-        for (v = g_vh[h1 & 4095]; v; v = v->next_h) if (v->h == h1 && v->stage == 1) break;
-        LeaveCriticalSection(&g_sh_lock);
-        if (v && v->warm && !pass) { g_warm_skip++; continue; }      /* a pipeline of the game was made with it (for which pass is not known: the later rounds take every stage) */
-        if (!stage_rec_read(1, h1, &r)) w = 1;
-        else if (!(mod = module_from_spv(r.spv))) w = 2;
-        else {
-            memset(&t, 0, sizeof t);
-            vstage_from_rec(&t, &r, h1, mod);
-            t.stage = 1; t.state = 2;
-            w = pipe_warm(&t, pass);
-            vkDestroyShaderModule(V.device, mod, NULL);
+    /* [witchtime] several compiles at once (Metal's compiler service takes them side by side): one at a time made 6 a
+     * second on an A20 Pro, about 1 h 45 min for B3's 38,290 */
+    g_ww.vh = vh; g_ww.n = n; g_ww.next = start; g_ww.why = why;
+    for (int k = 0; k < 8; k++) g_ww.cur[k] = INT64_MAX;
+    int nth = 1;
+#ifdef WT_IOS
+    nth = 3;
+#endif
+    if (getenv("WT_VK_WARM_THREADS")) nth = atoi(getenv("WT_VK_WARM_THREADS"));
+    if (nth < 1) nth = 1; if (nth > 8) nth = 8;
+    printf("nvn_vk_warm: %d compiles at a time\n", nth);
+    HANDLE th[8];
+    for (int k = 1; k < nth; k++) th[k] = CreateThread(NULL, 0, warm_worker, (void *)(intptr_t)k, 0, NULL);
+    for (;;) {                                     /* this thread is worker 0 as well, and it saves and reports */
+        if (!warm_one_next(0)) break;
+        if (tk() - last_save > 20 * fq.QuadPart) {
+            LONG64 lo = g_ww.next;                  /* every compile below the lowest one under way is done */
+            for (int k = 0; k < nth; k++) if (g_ww.cur[k] < lo) lo = g_ww.cur[k];
+            last_save = tk(); WARM_SAVE(lo);
         }
-        if (w) {
-            g_warm_fail++; why[w]++;
-            FILE *ff = fopen(vkc_file("warm_failed.txt"), "ab"); if (ff) { fprintf(ff, "%016llx %d %d\n", (unsigned long long)h1, pass, w); fclose(ff); }
-            if (nsaid++ < 8) { if (w == 4) printf("nvn_vk_warm: stage %016llx, pass %d: the pipeline was refused (VkResult %d)\n", (unsigned long long)h1, pass, g_warm_last_r); else printf("nvn_vk_warm: stage %016llx, pass %d: %s\n", (unsigned long long)h1, pass, w == 1 ? "its record could not be read" : w == 2 ? "no SPIR-V file" : "no vertex stage for its inputs"); }
-        }
-        if (tk() - last_save > 20 * fq.QuadPart) { last_save = tk(); WARM_SAVE(i + 1); }
-        if (tk() - last > 60 * fq.QuadPart) { last = tk(); printf("nvn_vk_warm: %lld of %lld compiles (%.0f s); failed: record %lld, SPIR-V %lld, vertex stage %lld, pipeline %lld\n", (long long)i + 1, (long long)g_warm_total, (double)(last - t0) / (double)fq.QuadPart, (long long)why[1], (long long)why[2], (long long)why[3], (long long)why[4]); fflush(stdout); }
+        if (tk() - last > 60 * fq.QuadPart) { last = tk(); printf("nvn_vk_warm: %lld of %lld compiles (%.0f s); failed: record %lld, SPIR-V %lld, vertex stage %lld, pipeline %lld\n", (long long)(g_warm_n + g_warm_skip + g_warm_fail), (long long)g_warm_total, (double)(last - t0) / (double)fq.QuadPart, (long long)why[1], (long long)why[2], (long long)why[3], (long long)why[4]); fflush(stdout); }
     }
-    if (g_m4_quit) WARM_SAVE(g_warm_n + g_warm_skip + g_warm_fail);
+    for (int k = 1; k < nth; k++) if (th[k]) { WaitForSingleObject(th[k], INFINITE); CloseHandle(th[k]); }
+    if (g_m4_quit) {
+        LONG64 lo = g_ww.next;
+        for (int k = 0; k < nth; k++) if (g_ww.cur[k] < lo) lo = g_ww.cur[k];
+        WARM_SAVE(lo);
+    }
     else {
         /* the failures once more: a refusal under memory pressure or a record written meanwhile may pass now */
         long long tried = 0, left = 0;
