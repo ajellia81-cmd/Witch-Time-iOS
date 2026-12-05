@@ -337,7 +337,7 @@ static void prep_label_make_in(UIView *root) {
     [NSLayoutConstraint activateConstraints:@[
         [g_prep_label.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
         [g_prep_label.bottomAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.bottomAnchor constant:-24],
-        [g_prep_label.widthAnchor constraintEqualToConstant:460], [g_prep_label.heightAnchor constraintEqualToConstant:58]]];
+        [g_prep_label.widthAnchor constraintEqualToConstant:560], [g_prep_label.heightAnchor constraintEqualToConstant:58]]];
 }
 static void prep_label_tick(void) {
     static int finished;
@@ -348,16 +348,24 @@ static void prep_label_tick(void) {
     nvn_vk_shader_jobs(&q, &d);
     Uint64 now = SDL_GetTicks();
     if (!t0) t0 = now;
+    static Uint64 held_ms, held_at;
+    if (g_hold) {                                   /* in the background: neither the clock nor the end of the start-up runs */
+        if (!held_at) held_at = now;
+        last_change = now;
+        return;
+    }
+    if (held_at) { held_ms += now - held_at; held_at = 0; last_change = now; }
     if (d != last_done) { last_done = d; last_change = now; }
-    if (d >= 50 && now - last_change > 4000) {
+    if (d >= 50 && q <= d && now - last_change > 6000) {
         finished = 1;
         g_prep_label.hidden = YES;
         printf("ios: start-up shaders: %lld made in %llu s; the progress line is gone\n", d, (unsigned long long)(now - t0) / 1000);
         return;
     }
     if (q == 0 && d == 0) return;
-    unsigned sec = (unsigned)((now - t0) / 1000);
-    g_prep_label.text = [NSString stringWithFormat:@"셰이더 준비 중… %lld개 완료 (%u분 %02u초)\n첫 실행만 오래 걸려요. 앱을 나가지 마세요.", d, sec / 60, sec % 60];
+    unsigned sec = (unsigned)((now - t0 - held_ms) / 1000);
+    /* the game asks for its shaders as it goes: how many it has asked for so far is the only total there is */
+    g_prep_label.text = [NSString stringWithFormat:@"셰이더 준비 중… %lld / %lld (요청된 것 중 완료, %u분 %02u초)\n첫 실행만 오래 걸려요. 앱을 나가지 마세요.", d, q, sec / 60, sec % 60];
     g_prep_label.hidden = NO;
 }
 
