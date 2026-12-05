@@ -17,13 +17,50 @@
 #ifdef __APPLE__
 #include <spirv-tools/libspirv.h>
 #endif
+#ifdef WT_IOS
+#include <pthread.h>
+#include <malloc/malloc.h>
+#include <mach/mach.h>
+#include <time.h>
+/* [witchtime] iOS: the large sources (256 KB of GLSL and more) are compiled one at a time, glslang and SPIRV-Tools' optimizer
+ * together, and each is logged with the memory before and after: the first start's preparation took the app from 0.7 to 4.9
+ * GB within two seconds with two workers on it while the jobs' own copies were small (malloc 1.8 GB after 74 stages) */
+static pthread_mutex_t g_big_lock = PTHREAD_MUTEX_INITIALIZER;
+static long long mem_mb(long long *mal) {
+    task_vm_info_data_t vi; mach_msg_type_number_t c = TASK_VM_INFO_COUNT; malloc_statistics_t ms;
+    memset(&vi, 0, sizeof vi); task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &c);
+    memset(&ms, 0, sizeof ms); malloc_zone_statistics(NULL, &ms);
+    *mal = (long long)(ms.size_in_use >> 20);
+    return (long long)(vi.phys_footprint >> 20);
+}
+static int compile_one(int stage, const char *src, uint32_t **words, size_t *count, char *log, size_t log_size);
+__declspec(dllexport) int wt_glsl_to_spirv(int stage, const char *src, uint32_t **words, size_t *count, char *log, size_t log_size) {
+    size_t n = strlen(src);
+    if (n < (256u << 10)) return compile_one(stage, src, words, count, log, log_size);
+    pthread_mutex_lock(&g_big_lock);
+    long long m0, f0 = mem_mb(&m0), m1, f1;
+    struct timespec ts0, ts1; clock_gettime(CLOCK_MONOTONIC, &ts0);
+    printf("glslang: a large source (%zu KB, stage %d): compiled alone; memory %lld MB (malloc %lld)\n", n >> 10, stage, f0, m0); fflush(stdout);
+    int ok = compile_one(stage, src, words, count, log, log_size);
+    f1 = mem_mb(&m1);
+    printf("glslang: the large source (%zu KB): %s, %zu KB of SPIR-V, %lu ms; memory %lld MB (malloc %lld) after\n", n >> 10, ok ? "ok" : "FAILED", ok ? (*count * 4) >> 10 : 0, (clock_gettime(CLOCK_MONOTONIC, &ts1), (unsigned long)((ts1.tv_sec - ts0.tv_sec) * 1000 + (ts1.tv_nsec - ts0.tv_nsec) / 1000000)), f1, m1); fflush(stdout);
+    pthread_mutex_unlock(&g_big_lock);
+    return ok;
+}
+#define wt_glsl_to_spirv compile_one
+#endif
 
 static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
 static BOOL CALLBACK init_once(PINIT_ONCE once, PVOID arg, PVOID *ctx) { (void)once; (void)arg; (void)ctx; return glslang_initialize_process() != 0; }
 
 __declspec(dllexport) void wt_spirv_free(uint32_t *words) { free(words); }
 
-__declspec(dllexport) int wt_glsl_to_spirv(int stage, const char *src, uint32_t **words, size_t *count, char *log, size_t log_size) {
+#ifdef WT_IOS
+static
+#else
+__declspec(dllexport)
+#endif
+int wt_glsl_to_spirv(int stage, const char *src, uint32_t **words, size_t *count, char *log, size_t log_size) {
     glslang_input_t in;
     int ok = 0;
     if (log && log_size) log[0] = 0;
