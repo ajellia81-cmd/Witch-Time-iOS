@@ -318,6 +318,7 @@ static int touch_event(const SDL_TouchFingerEvent *t, Uint32 type) {
  * not announced). */
 void nvn_vk_shader_jobs(long long *queued, long long *done);      /* nvn_vk_draw.c */
 static UILabel *g_prep_label;
+static void prep_label_make_in(UIView *root);
 static void prep_label_make(UIView *root) {
     g_prep_label = [[UILabel alloc] initWithFrame:CGRectZero];
     g_prep_label.textColor = UIColor.whiteColor;
@@ -329,6 +330,9 @@ static void prep_label_make(UIView *root) {
     g_prep_label.clipsToBounds = YES;
     g_prep_label.hidden = YES;
     g_prep_label.translatesAutoresizingMaskIntoConstraints = NO;
+    prep_label_make_in(root);
+}
+static void prep_label_make_in(UIView *root) {
     [root addSubview:g_prep_label];
     [NSLayoutConstraint activateConstraints:@[
         [g_prep_label.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
@@ -406,7 +410,18 @@ void ios_tick(void) {                                     /* the program's first
         last_prep = now;
         /* SDL puts its Metal view (the Vulkan surface) into the window's view after ours were added, over them: the
          * touch controls and the progress line are brought back to the front */
-        UIView *root = g_touch_view.superview;
+        /* and SDL gives the window another view controller when it shows it full screen: the views follow the window's
+         * root view of now */
+        UIWindow *uw = g_win ? (__bridge UIWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, NULL) : nil;
+        UIView *root = uw.rootViewController.view ?: uw;
+        if (root && g_touch_view && g_touch_view.superview != root) {
+            [g_touch_view removeFromSuperview];
+            [g_prep_label removeFromSuperview];
+            g_touch_view.frame = root.bounds;
+            [root addSubview:g_touch_view];
+            prep_label_make_in(root);
+            printf("ios: the touch controls and the progress line moved to the window's view of now (%s)\n", NSStringFromClass(root.class).UTF8String);
+        }
         if (root && root.subviews.lastObject != g_prep_label) { [root bringSubviewToFront:g_touch_view]; [root bringSubviewToFront:g_prep_label]; }
         prep_label_tick();
     }
