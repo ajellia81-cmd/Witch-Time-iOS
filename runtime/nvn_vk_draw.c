@@ -6708,7 +6708,7 @@ extern volatile LONG g_display_close;              /* display.c */
 static volatile int g_ios_prep_phase;
 int nvn_vk_prep_progress(long long *done, long long *total) {
     int ph = g_ios_prep_phase;
-    if (ph == 1) { *done = (long long)g_pq_done; *total = (long long)(g_pq_queued + (LONG64)(g_prep_nfiles - g_prep_read) * 90); }
+    if (ph == 1) { *done = (long long)g_pq_done; *total = (long long)(g_pq_queued + g_dat_left + (LONG64)(g_prep_nfiles - g_prep_read - (g_dat_left ? 1 : 0)) * 90); }
     else if (ph == 2) { *done = (long long)(g_warm_n + g_warm_skip + g_warm_fail); *total = (long long)g_warm_total; }
     else { *done = *total = 0; }
     return ph;
@@ -6769,7 +6769,7 @@ static void prep_first_hold(LONG64 frame) {
         if (g_display_close || g_m4_quit) { stopped = 1; break; }
         g_prep_urgent = 1;
         WakeAllConditionVariable(&g_jq_cv);
-        LONG64 dn = g_pq_done, qd = g_pq_queued, left_files = g_prep_nfiles - g_prep_read;
+        LONG64 dn = g_pq_done, qd = g_pq_queued + g_dat_left, left_files = g_prep_nfiles - g_prep_read - (g_dat_left ? 1 : 0);
         double el = (double)(tk() - t0) / (double)fq.QuadPart, f;
         /* the store (reading data.arc) is the first tenth; then jobs done of jobs known + about 90 a file not read yet */
         if (st == 5 || !g_prep_nfiles) f = 0.10 * (double)g_store_pct / 100.0;

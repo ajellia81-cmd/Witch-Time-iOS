@@ -2976,6 +2976,7 @@ static int prep_list(const char *dir) {
  * nvn_gl.c's prog_set_shaders_ + ssrc_of build it, so the hash is the game's own (7,812 of the 8,024 stages were in the
  * cache of a played run). The files hold no pairs: each stage is queued alone (a vertex stage gets both libraries).
  * Returns the stages queued, -1 when the file is not a DAT archive. The file is untrusted: every offset is checked. */
+static volatile LONG64 g_dat_left;                 /* [witchtime] programs of the file being walked not queued yet (the progress) */
 static int dat_walk(const uint8_t *b, uint64_t n, int *njobs) {
     static const int8_t stage_of_type[16] = {-1, 0, 3, 4, 2, 1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
     uint64_t a = (uint64_t)(uintptr_t)b;
@@ -3012,6 +3013,15 @@ static int dat_walk(const uint8_t *b, uint64_t n, int *njobs) {
         if (at > dsz || !len || len > dsz - at) continue;
         s.code = (const uint8_t *)(uintptr_t)(data + at); s.code_len = (int)len; s.rs = s.stage == 1 && RS_ON;      /* as ssrc_of */
         if (csize && has_c && cofs <= dsz - at && csize <= dsz - at - cofs) { s.cdata = s.code + cofs; s.cdata_size = csize; }
+#ifdef WT_IOS
+        /* [witchtime] iOS: a file's programs are queued a few at a time. Whole (as on a PC), the largest file put about 6,000
+         * copies of code and constants in memory at once: 1.6 GB of malloc a second after the start, iOS ended the app at 6 */
+        EnterCriticalSection(&g_sh_lock);
+        while (g_pq_queued - g_pq_done > 48 && !g_m4_quit) SleepConditionVariableCS(&g_sh_cv, &g_sh_lock, 100);
+        LeaveCriticalSection(&g_sh_lock);
+        if (g_m4_quit) break;
+        g_dat_left = (LONG64)(cnt - i);
+#endif
         Job *j = calloc(1, sizeof *j + (size_t)s.code_len + s.cdata_size + 16);
         uint8_t *d = j->data;
         j->prep = 2;
@@ -3021,6 +3031,7 @@ static int dat_walk(const uint8_t *b, uint64_t n, int *njobs) {
         LeaveCriticalSection(&g_sh_lock);
         (*njobs)++; nv++;
     }
+    g_dat_left = 0;
     return nv;
 }
 static DWORD WINAPI prep_main(void *arg) {
