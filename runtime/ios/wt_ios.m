@@ -523,6 +523,10 @@ int main(int argc, char *argv[]) {
      * workers. config/env.txt WT_VK_PREP=1 turns the preparation on again */
     setenv("WT_VK_PREP", "0", 0);
     setenv("WT_VK_WORKERS", "3", 0);
+    /* nor are all ~18,000 fragment stages of the cache handed to Metal's compiler ahead (nvn_vk_m4.c "warm", macOS's
+     * default): on an iPhone each took 250 ms, more than an hour in all, and the pipelines a scene needs waited behind
+     * them (the scene was drawn without its characters' bodies). config/env.txt WT_VK_WARM=1 turns it on again */
+    setenv("WT_VK_WARM", "0", 0);
     {   CGRect nb = UIScreen.mainScreen.nativeBounds;     /* pixels, portrait */
         int w = (int)nb.size.width, h = (int)nb.size.height;
         if (w < h) { int t = w; w = h; h = t; }
