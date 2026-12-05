@@ -6702,10 +6702,41 @@ static void present_progress(float frac) { if (!g_ovl.bar_arg) return; g_ovl.fra
  * NOT covered (said in the log line at the end): pipelines of pairs never drawn on this PC are still linked at their first
  * loading screen or draw (a link is 0.011 ms on NVIDIA, up to 3.9 ms on Intel). */
 extern volatile LONG g_display_close;              /* display.c */
+#ifdef WT_IOS
+static void ios_warm_hold(void) {
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    /* [witchtime] iOS: the game stays held until Metal has compiled every fragment stage too (warm_main, one at a time,
+     * after the preparation), so that no first use of a shader compiles it in the game. The same screen, its numbers
+     * the stages compiled of all. Closed meanwhile: the next start goes on (warm_main skips what Metal has cached). */
+    if (g_warm_thread) {
+        LONG64 w0 = tk(), wlog = w0;
+        g_ovl.screen = 1;
+        printf("nvn_vk_warm: the game is held until Metal has compiled every fragment stage (iOS: once, before the game)\n");
+        fflush(stdout);
+        while (WaitForSingleObject(g_warm_thread, 0) == WAIT_TIMEOUT && !g_display_close && !g_m4_quit) {
+            LONG64 n = g_warm_n + g_warm_skip + g_warm_fail, tot = g_warm_total;
+            double wel = (double)(tk() - w0) / (double)fq.QuadPart, wf = tot > 0 ? (double)n / (double)tot : 0.0;
+            if (wf > 0.999) wf = 0.999;
+            int pct = (int)(wf * 100.0), eta = wf > 0.01 && wel > 10 ? (int)(wel * (1.0 - wf) / wf) : -1;
+            pcmenu_prep_show(pct, (long long)n, (long long)tot, eta, tot == 0, "Metal  \xC2\xB7  compiling every shader once");
+            pcm_upload(1);
+            present_progress((float)wf);
+            if (tk() - wlog > 30 * fq.QuadPart) { wlog = tk(); printf("nvn_vk_warm: first-run screen: %d %%, %lld of %lld, %.0f s so far, about %d s left\n", pct, (long long)n, (long long)tot, wel, eta); fflush(stdout); }
+            Sleep(200);
+        }
+        g_ovl.screen = 0;
+        pcmenu_prep_hide();
+        printf("nvn_vk_warm: the hold ends after %.0f s\n", (double)(tk() - w0) / (double)fq.QuadPart);
+    }
+}
+#endif
 static void prep_first_hold(LONG64 frame) {
     static int done, mode = -1;
     if (done) return;
     if (mode < 0) { const char *e = getenv("WT_VK_PREPARE"); mode = e ? (!_stricmp(e, "background") ? 1 : !_stricmp(e, "off") ? 2 : 0) : gfx_options()->shader_prepare; }
+#ifdef WT_IOS
+    if (!mode && g_prep_marked && g_ovl.bar_arg) { done = 1; ios_warm_hold(); return; }      /* prepared earlier, Metal's compile not finished */
+#endif
     if (mode || !g_prep_thread || g_prep_marked || g_prep_limited || !g_ovl.bar_arg) { done = 1; if (frame < 3) printf("nvn_vk_prep: first-run screen not shown: %s\n", mode == 1 ? "shader_prepare = background" : mode == 2 ? "shader_prepare = off" : !g_prep_thread ? "the preparation is off" : g_prep_marked ? "the marker of an earlier run is there: everything was prepared for this GPU, driver and version; straight to the game" : "test limit"); return; }
     if (g_prep_state == 2 || g_prep_state == 3) { done = 1; return; }
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
@@ -6745,6 +6776,9 @@ static void prep_first_hold(LONG64 frame) {
         printf("nvn_vk_prep: FIRST-RUN PREPARATION FINISHED in %.1f s on %d workers (state %d): %lld stage jobs; the pipeline cache and the marker are written now; pipelines of pairs never drawn on this PC are NOT made here (linked at their first loading screen)\n", el, g_pw_nthread, g_prep_state, (long long)g_pq_done);
         if (InterlockedExchange(&g_pcsave_want, 0)) pcache_save_at(1, 1);
     }
+#ifdef WT_IOS
+    if (!stopped) ios_warm_hold();
+#endif
     fflush(stdout);
 }
 static void vk_present(void *arg) { vk_present2(arg, 0); }

@@ -518,15 +518,15 @@ int main(int argc, char *argv[]) {
     }
     setenv("WT_TITLE", "Witch Time", 0);
     setenv("WT_VK_MISSING", "warn", 0);
-    /* the first-start preparation of every shader (nvn_vk_m4.c) took the app to 4.9 GB on an iPhone 18 Pro Max, where
-     * iOS ends it at about 6: on iOS the shaders are made as the game asks for them (shader_wait = skip), with two
-     * workers. config/env.txt WT_VK_PREP=1 turns the preparation on again */
-    setenv("WT_VK_PREP", "0", 0);
+    /* THE FIRST START: every shader of the game is made before it starts, once (the owner's order): the preparation
+     * (nvn_vk_m4.c: every stage translated; two workers: with four it took the app to 4.9 GB, where iOS ends it at
+     * about 6) and then Metal's compile of every fragment stage (the "warm" pass, about 18,000, an hour or more on an
+     * iPhone 18 Pro Max), the game held behind the PREPARING SHADERS screen meanwhile (nvn_vk_draw.c prep_first_hold).
+     * The screen does not lock meanwhile (idleTimerDisabled); in the background iOS stops the app and the work goes on
+     * where it was when it is back. The markers in cache/vk say it is done; an iOS update (Metal's cache emptied) or a
+     * new driver makes it again. config/env.txt WT_VK_PREP=0 / WT_VK_WARM=0 turn either off */
+    setenv("WT_VK_PREP_WORKERS", "2", 0);
     setenv("WT_VK_WORKERS", "3", 0);
-    /* nor are all ~18,000 fragment stages of the cache handed to Metal's compiler ahead (nvn_vk_m4.c "warm", macOS's
-     * default): on an iPhone each took 250 ms, more than an hour in all, and the pipelines a scene needs waited behind
-     * them (the scene was drawn without its characters' bodies). config/env.txt WT_VK_WARM=1 turns it on again */
-    setenv("WT_VK_WARM", "0", 0);
     {   CGRect nb = UIScreen.mainScreen.nativeBounds;     /* pixels, portrait */
         int w = (int)nb.size.width, h = (int)nb.size.height;
         if (w < h) { int t = w; w = h; h = t; }

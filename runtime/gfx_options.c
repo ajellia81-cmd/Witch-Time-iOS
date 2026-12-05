@@ -135,11 +135,9 @@ static const char *const k_default_ini =
 ";   first_run: the first start on a GPU / driver shows PREPARING SHADERS NN % until it is done (once; ~20 s on 16 threads);\r\n"
 ";   background or off: no screen, prepared while the game runs at low priority (WT_VK_PREP=0 skips it).\r\n"
 #ifdef WT_IOS
-";   iOS: background (no screen holding the game; config/env.txt WT_VK_PREP=0 is the default there: see docs/IOS.md).\r\n"
-"shader_prepare = background\r\n"
-#else
-"shader_prepare = first_run\r\n"
+";   iOS: first_run also has Metal compile every fragment stage before the game starts (an hour or more, once).\r\n"
 #endif
+"shader_prepare = first_run\r\n"
 "\r\n"
 "; profile = custom | low\r\n"
 ";   custom: every key of this file as written. low: the set measured for a weak or integrated GPU (2026-10-12, Intel\r\n"
@@ -387,7 +385,6 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     /* [witchtime] iOS: the console's own picture (docked), at the screen's pixels and 120 fps (the ini written above) */
     o->scale = gfx_screen_scale(); o->window_mode = 2; o->frame_rate = 120; o->bc7_textures = 0; o->hdr = 1;
     o->aniso = 0; o->texture_lod_bias = 0.0f;      /* the game's own filtering, as on the console */
-    o->shader_prepare = 1;                          /* background: nothing holds the game at its first start */
     o->aspect_ratio = -1.0f; o->hud_centre = 1;      /* the phone's shape (more at the sides), the HUD in the middle 16:9 */
     o->upscaler = upscaler_of("fsr3_quality");      /* the scene smaller, FSR 3.1 up to the screen */
 #endif
