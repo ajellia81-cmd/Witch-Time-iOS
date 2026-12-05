@@ -1502,6 +1502,29 @@ static DWORD WINAPI warm_main(void *arg) {
         if (gone) printf("nvn_vk_warm: %d fragment stage records of earlier builds left out (not readable by this one)\n", gone);
         n = kept;
     }
+    {   /* [witchtime] (SMO-iOS) the records of earlier builds (every stage kind) are removed: a whole record whose magic is
+         * another build's. One being written now (shorter, or this build's magic) is kept. The game translates such a stage
+         * again when it needs it and writes its record anew. */
+        char pat2[300], path2[400];
+        WIN32_FIND_DATAA fd2;
+        int gone2 = 0; long long bytes2 = 0;
+        snprintf(pat2, sizeof pat2, "%s/stage/*.st", vkc_dir());
+        HANDLE h2 = FindFirstFileA(pat2, &fd2);
+        if (h2 != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd2.cFileName[1] != '_') continue;
+                snprintf(path2, sizeof path2, "%s/stage/%s", vkc_dir(), fd2.cFileName);
+                FILE *f2 = fopen(path2, "rb");
+                uint32_t magic = STAGEREC_MAGIC; long sz = 0;
+                if (!f2) continue;
+                if (fread(&magic, 4, 1, f2) != 1) magic = STAGEREC_MAGIC;
+                fseek(f2, 0, SEEK_END); sz = ftell(f2); fclose(f2);
+                if (magic != STAGEREC_MAGIC && sz >= (long)sizeof(StageRec) / 2 && DeleteFileA(path2)) { gone2++; bytes2 += sz; }
+            } while (FindNextFileA(h2, &fd2));
+            FindClose(h2);
+        }
+        if (gone2) printf("nvn_vk_warm: %d stage records of earlier builds removed (%.1f MB)\n", gone2, (double)bytes2 / 1048576.0);
+    }
     g_warm_total = (LONG64)WARM_NPASS * n;
     printf("nvn_vk_warm: %d fragment stages of the cache are compiled by Metal now, each for the %d passes most used, one at a time, while the game runs (a first use of one not yet done holds its frame as before)\n", n, WARM_NPASS);
     for (LONG64 i = 0; i < g_warm_total && !g_m4_quit; i++) {      /* every stage for the first pass, then every stage for the second ... */
