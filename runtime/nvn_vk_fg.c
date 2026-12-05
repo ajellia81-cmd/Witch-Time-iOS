@@ -276,6 +276,100 @@ static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) {
     return 1;
 }
 static void fgd_shutdown(void) { if (GD.ok == 1) { if (GD.h) DL.release(GD.h); if (GD.par) DL.destroy(GD.par); } memset(&GD, 0, sizeof GD); }      /* before dlss_shutdown ends NGX */
+#elif defined(WT_IOS)
+/* ---- [witchtime] iOS: our own generator (no DLL there). The picture between N-1 and N: frame N without its HUD, each pixel
+ * taken from halfway to where it was in N-1 (the camera's motion vectors of fsr_run, in UV to the previous position), and
+ * the HUD of N laid over it where N differs from its HUD-less copy. Things that move on their own get the camera's motion
+ * only (the vectors have nothing else): they keep their place of N in the made picture. One compute pass, 8x8 groups. */
+static const char k_fg_warp[] =
+    "#version 450\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform texture2D cur;\nlayout(set = 0, binding = 1) uniform texture2D bare;\n"
+    "layout(set = 0, binding = 2) uniform texture2D mv;\nlayout(set = 0, binding = 3, FMT) writeonly uniform image2D outp;\n"
+    "layout(set = 0, binding = 4) uniform sampler lin;\n"
+    "layout(push_constant) uniform P { vec4 k; } pc;\n"
+    "void main() {\n  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n  if (p.x >= int(pc.k.x) || p.y >= int(pc.k.y)) return;\n"
+    "  vec2 uv = (vec2(p) + 0.5) / pc.k.xy;\n  vec2 m = textureLod(sampler2D(mv, lin), uv, 0.0).xy;\n"
+    "  if (!(abs(m.x) < 0.5 && abs(m.y) < 0.5)) m = vec2(0.0);\n"
+    "  vec4 w = textureLod(sampler2D(bare, lin), clamp(uv + m * pc.k.z, vec2(0.0), vec2(1.0)), 0.0);\n"
+    "  vec4 r = texelFetch(cur, p, 0), b = texelFetch(bare, p, 0);\n  vec3 d = abs(r.rgb - b.rgb);\n"
+    "  imageStore(outp, p, max(d.r, max(d.g, d.b)) > pc.k.w ? r : w);\n}\n";
+static struct { int ok; VkFormat fmt; VkPipeline pipe; VkPipelineLayout pl; VkDescriptorSetLayout dl; VkSampler lin; Tex *t; } GO;
+static void fga_prepare(VTex *vd, int w, int h, int reset) { (void)vd; (void)w; (void)h; (void)reset; }
+static int fgo_setup(VkFormat fmt) {
+    if (GO.ok == 1 && GO.fmt == fmt) return 1;
+    if (GO.ok < 0) return 0;
+    const char *q = fmt == VK_FORMAT_R8G8B8A8_UNORM ? "rgba8" : fmt == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ? "rgb10_a2" : fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? "rgba16f" : NULL;
+    if (!q) { printf("nvn_vk_fg: no generated picture: the window picture's format %d has no storage form here\n", (int)fmt); GO.ok = -1; return 0; }
+    if (GO.pipe) { vkDeviceWaitIdle(V.device); vkDestroyPipeline(V.device, GO.pipe, NULL); GO.pipe = NULL; }
+    if (!GO.dl) {
+        VkDescriptorSetLayoutBinding lb[5] = {
+            {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+            {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+            {4, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+        VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = 5; li.pBindings = lb;
+        VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, &GO.dl));
+        VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+        VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pli.setLayoutCount = 1; pli.pSetLayouts = &GO.dl; pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pr;
+        VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &GO.pl));
+        VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter = si.minFilter = VK_FILTER_LINEAR; si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        VKC(vkCreateSampler(V.device, &si, NULL, &GO.lin));
+    }
+    char src[sizeof k_fg_warp + 16];
+    const char *at = strstr(k_fg_warp, "FMT");
+    snprintf(src, sizeof src, "%.*s%s%s", (int)(at - k_fg_warp), k_fg_warp, q, at + 3);
+    uint64_t h;
+    VkShaderModule mod = module_from_glsl(5, src, "frame generation (the picture between two frames)", &h);
+    if (!mod) { printf("nvn_vk_fg: no generated picture: our pass did not compile\n"); GO.ok = -1; return 0; }
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = mod; ci.stage.pName = "main"; ci.layout = GO.pl;
+    VkResult r = vkCreateComputePipelines(V.device, VK_NULL_HANDLE, 1, &ci, NULL, &GO.pipe);
+    vkDestroyShaderModule(V.device, mod, NULL);
+    if (r != VK_SUCCESS) { printf("nvn_vk_fg: no generated picture: vkCreateComputePipelines %d\n", (int)r); GO.ok = -1; return 0; }
+    GO.ok = 1; GO.fmt = fmt;
+    printf("nvn_vk_fg: our generator ready (iOS): the frame without its HUD moved half the camera's motion, its HUD on top; picture format %d (%s)\n", (int)fmt, q);
+    return 1;
+}
+static VkImageView fgo_view(VTex *vt) {            /* the window texture's plain view, kept on it (vt_view: as the DLSS path takes it) */
+    EView e;
+    eview_of(GO.t, vt, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
+    return vt_view(vt, &e, DIM_2D, 0);
+}
+static int fga_run(VTex *vt, VTex *out, int reset) {
+    VTex *mv = F.img[FI_MV].vt;
+    if (!mv || !G.hud.vt || !GO.t || !(out->storage & 1)) { fg_say(10, "the picture or the motion vectors are not there (or no storage use for the picture)"); return 0; }
+    if (!fgo_setup(out->fmt)) return 0;
+    pass_end();
+    cmd_begin();
+    vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vt_layout(mv, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(out, VK_IMAGE_LAYOUT_GENERAL);
+    VkDescriptorImageInfo ii[5]; VkWriteDescriptorSet w[5];
+    memset(ii, 0, sizeof ii); memset(w, 0, sizeof w);
+    ii[0].imageView = fgo_view(vt); ii[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    ii[1].imageView = G.hud.all; ii[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    ii[2].imageView = F.img[FI_MV].all; ii[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    ii[3].imageView = G.out.lvl[0]; ii[3].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ii[4].sampler = GO.lin;
+    for (int i = 0; i < 5; i++) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstBinding = (uint32_t)i; w[i].descriptorCount = 1; w[i].pImageInfo = &ii[i];
+        w[i].descriptorType = i == 3 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : i == 4 ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    }
+    float k[4] = {(float)out->w, (float)out->h, reset ? 0.0f : 0.5f, 3.0f / 255.0f};      /* a reset (a cut, a new scene): the frame itself, unmoved */
+    vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GO.pipe);
+    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GO.pl, 0, 5, w);
+    vkCmdPushConstants(R.cmd, GO.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof k, k);
+    vkCmdDispatch(R.cmd, (uint32_t)(out->w + 7) / 8, (uint32_t)(out->h + 7) / 8, 1);
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;
+    vt_layout(mv, VK_IMAGE_LAYOUT_GENERAL);
+    return 1;
+}
+static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) { (void)t; (void)vt; (void)out; (void)reset; fg_say(9, "this build has DLSS frame generation on Windows only"); return 0; }
+static void fga_shutdown(void) {}
+static void fgd_shutdown(void) {}
 #else
 static void fga_prepare(VTex *vd, int w, int h, int reset) { (void)vd; (void)w; (void)h; (void)reset; }
 static int fga_run(VTex *vt, VTex *out, int reset) { (void)vt; (void)out; (void)reset; fg_say(8, "AMD ships its frame generation DLLs for Windows only"); return 0; }
@@ -387,7 +481,12 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
     if (mode == FG_TEST) {                         /* the real frame once more: only the pacing is new */
         fg_copy(vt, out);
         ok = 1;
-    } else ok = mode == FG_FSR ? fga_run(vt, out, reset) : fgd_run(t, vt, out, reset);
+    } else {
+#ifdef WT_IOS
+        GO.t = t;
+#endif
+        ok = mode == FG_FSR ? fga_run(vt, out, reset) : fgd_run(t, vt, out, reset);
+    }
     if (!ok) return NULL;
     out->rs = vt->rs; out->sx = vt->sx; out->sy = vt->sy;      /* shown through the same crop and reduction as the frame */
     G.last = F.frame;

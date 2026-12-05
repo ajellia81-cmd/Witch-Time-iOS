@@ -152,15 +152,17 @@ static void mem_watch_start(void) {
 static CADisplayLink *g_rate_link;
 static int frame_rate_setting(void) {                     /* graphics.ini as the runtime read it at the start (frame_rate applies at the next start) */
     char p[1200], line[512];
-    int fr = 120;                                          /* iOS's default (gfx_options.c) */
+    int fr = 60, fg = 1;                                   /* iOS's defaults (gfx_options.c): 60 and frame generation (120 on the screen) */
     snprintf(p, sizeof p, "%s/config/graphics.ini", g_docs);
     FILE *f = fopen(p, "r");
     while (f && fgets(line, sizeof line, f)) {
         char *s = line;
         while (*s == ' ' || *s == '\t') s++;
         if (!strncmp(s, "frame_rate", 10)) { char *eq = strchr(s, '='); if (eq) fr = atoi(eq + 1); }
+        if (!strncmp(s, "frame_generation ", 17) || !strncmp(s, "frame_generation=", 17)) { char *eq = strchr(s, '='); if (eq) { eq++; while (*eq == ' ') eq++; fg = strncmp(eq, "off", 3) != 0; } }
     }
     if (f) fclose(f);
+    if (fg && fr <= 60) return 120;                        /* the made pictures between the game's: the display at 120 */
     return fr < 30 ? 30 : fr;
 }
 static void ask_rate(void) {
@@ -706,6 +708,32 @@ int main(int argc, char *argv[]) {
      * where it was when it is back. The markers in cache/vk say it is done; an iOS update (Metal's cache emptied) or a
      * new driver makes it again. config/env.txt WT_VK_PREP=0 / WT_VK_WARM=0 turn either off */
     mem_watch_start();
+    {   /* [witchtime] once: the earlier iOS defaults (frame_rate = 120, frame_generation = off) become 60 + frame generation */
+        char ip[1200], mp[1200];
+        snprintf(ip, sizeof ip, "%s/config/graphics.ini", g_docs); snprintf(mp, sizeof mp, "%s/config/.fg_default_v1", g_docs);
+        FILE *m = fopen(mp, "r");
+        if (m) fclose(m);
+        else {
+            FILE *f = fopen(ip, "rb");
+            if (f) {
+                fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+                char *b = malloc((size_t)n + 1), *o = malloc((size_t)n + 64);
+                size_t got = fread(b, 1, (size_t)n, f); b[got] = 0; fclose(f);
+                char *w = o, *l = b;
+                while (*l) {
+                    char *e = strchr(l, '\n'); size_t len = e ? (size_t)(e - l + 1) : strlen(l);
+                    if (!strncmp(l, "frame_rate ", 11) || !strncmp(l, "frame_rate=", 11)) w += sprintf(w, "frame_rate = 60\r\n");
+                    else if (!strncmp(l, "frame_generation ", 17) || !strncmp(l, "frame_generation=", 17)) w += sprintf(w, "frame_generation = on\r\n");
+                    else { memcpy(w, l, len); w += len; }
+                    l += len;
+                }
+                f = fopen(ip, "wb"); if (f) { fwrite(o, 1, (size_t)(w - o), f); fclose(f); }
+                free(b); free(o);
+                printf("ios: graphics.ini: frame_rate = 60 and frame_generation = on (the game's 60, 120 on the screen)\n");
+            }
+            m = fopen(mp, "w"); if (m) fclose(m);
+        }
+    }
     setenv("WT_VK_PREP_WORKERS", "2", 0);
     setenv("WT_VK_WORKERS", "4", 0);
     setenv("WT_VK_CLOUD_SCALE", "1.0", 0);   /* the clouds' volumetric pass (tessellated) at its 520x360 as on the console, not 4 x (2.77 x the scene's 1.47) */

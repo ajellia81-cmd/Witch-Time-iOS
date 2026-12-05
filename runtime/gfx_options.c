@@ -190,8 +190,9 @@ static const char *const k_default_ini =
 ";   this value. The game's timers that count frames are converted one by one (tools/wtbuild/fps_counters.txt;\r\n"
 ";   docs/STATUS.md, \"Frame rates above 60\"): some effects, input windows and countdowns may still differ from 60.\r\n"
 #ifdef WT_IOS
-";   iOS: 120 on a ProMotion screen (the app asks the display for 120 Hz above 60 and for 60 Hz at 60 or less).\r\n"
-"frame_rate = 120\r\n"
+";   iOS: 60, the console's own rate; with frame_generation = on the screen gets 120 (the app asks the display for 120 Hz\r\n"
+";   then, and above 60).\r\n"
+"frame_rate = 60\r\n"
 #else
 "frame_rate = 60\r\n"
 #endif
@@ -244,7 +245,12 @@ static const char *const k_default_ini =
 ";   Menus, movies and anything without a 3D scene are shown as they are. It adds about half a frame of delay, and the\r\n"
 ";   HUD can smear on generated pictures. Where it cannot run the game is shown as before and the log says why.\r\n"
 ";   Applies while the game runs.\r\n"
+#ifdef WT_IOS
+";   iOS: on, our own generator (no DLLs): 60 frames of the game and 60 made between them on a 120 Hz screen.\r\n"
+"frame_generation = on\r\n"
+#else
 "frame_generation = off\r\n"
+#endif
 "\r\n"
 "; frame_generator = fsr | dlss      (with frame_generation = on)\r\n"
 ";   Whose frame generation makes the pictures, with your own DLLs beside witch-time.exe:\r\n"
@@ -383,7 +389,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     o->width = 1280; o->height = 720; o->scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
 #ifdef WT_IOS
     /* [witchtime] iOS: the console's own picture (docked), at the screen's pixels and 120 fps (the ini written above) */
-    o->scale = gfx_screen_scale(); o->window_mode = 2; o->frame_rate = 120; o->bc7_textures = 0; o->hdr = 1;
+    o->scale = gfx_screen_scale(); o->window_mode = 2; o->frame_rate = 60; o->bc7_textures = 0; o->hdr = 1;
+    o->frame_gen_on = 1; o->frame_gen_kind = 1;      /* 60 real + 60 made (nvn_vk_fg.c, our generator) on the 120 Hz screen */
     o->aniso = 0; o->texture_lod_bias = 0.0f;      /* the game's own filtering, as on the console */
     o->aspect_ratio = -1.0f; o->hud_centre = 1;      /* the phone's shape (more at the sides), the HUD in the middle 16:9 */
     o->upscaler = upscaler_of("fsr3_quality");      /* the scene smaller, FSR 3.1 up to the screen */

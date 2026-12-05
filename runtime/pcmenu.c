@@ -116,7 +116,7 @@ static const Row k_rows[] = {
      {"1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"}, {"1280 \xC3\x97 720", "1600 \xC3\x97 900", "1920 \xC3\x97 1080", "2560 \xC3\x97 1440", "3840 \xC3\x97 2160"}},
     {"vsync", "Vertical sync", "Auto: locked to a 60 / 120 / 240 Hz display, else the program's own 60 Hz clock. Off: no waiting, tearing allowed. On: the swapchain's FIFO.", "WT_VK_PRESENT", "auto", A_VSYNC, 0,
      {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}},
-    {"frame_rate", "Frame rate (experimental)", "Target frame rate (30 to 960 in graphics.ini), keeping real time down to 15 fps. Below 60 caps cleanly for weaker hardware; above 60 some effects, input windows and countdowns may still differ from 60. Applies at the next start.", NULL, IOSD("120", "60"), A_RESTART, 0,
+    {"frame_rate", "Frame rate (experimental)", "Target frame rate (30 to 960 in graphics.ini), keeping real time down to 15 fps. Below 60 caps cleanly for weaker hardware; above 60 some effects, input windows and countdowns may still differ from 60. Applies at the next start.", NULL, IOSD("60", "60"), A_RESTART, 0,
      {"30", "40", "60", "90", "120", "144", "165", "240"}, {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"}},
     {"resolution_scale", "Internal resolution", "The size the game renders at (900p is its own). Applies when this panel closes. The first time away from 900p the game may stop for a while as its shaders are prepared.", "WT_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
@@ -138,7 +138,11 @@ static const Row k_rows[] = {
 #endif
     {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 3, DLSS or FSR 4 alike). Needs Upscaling on. High values can show bright outlines and more noise.", "WT_SHARPNESS", "0", A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
+#ifdef WT_IOS
+    {"frame_generation", "Frame generation", "A picture made between every two frames of the game: 120 on the screen from the game's 60, about half a frame more delay. Things that move on their own keep their place in the made pictures. Needs Upscaling on.", "WT_FRAMEGEN", "on", A_LIVE, 0,
+#else
     {"frame_generation", "Frame generation", "Experimental, Windows. A generated picture between every two frames: twice the frame rate on screen, about half a frame more delay. Needs Upscaling on, a 120 Hz display (or vsync off) and your own DLLs beside witch-time.exe (AMD: amd_fidelityfx_framegeneration_vk.dll; NVIDIA: nvngx_dlssg.dll).", "WT_FRAMEGEN", "off", A_LIVE, 0,
+#endif
      {"off", "on"}, {"Off", "On"}},      /* [witchtime] issue 119 (nvn_vk_fg.c) */
     {"frame_generator", "Frame generation: type", "Whose frame generation makes the pictures. FSR: AMD's amd_fidelityfx_loader_vk.dll and amd_fidelityfx_framegeneration_vk.dll. DLSS: NVIDIA's nvngx_dlss.dll and nvngx_dlssg.dll (RTX 40 or newer). Copy them beside witch-time.exe.", NULL, "fsr", A_LIVE, 0,
      {"fsr", "dlss"}, {"FSR", "DLSS"}},
@@ -245,7 +249,7 @@ int pcmenu_key_hidden(const char *key) {
 #ifdef WT_IOS
     /* [witchtime] iOS: always the whole screen at its refresh, no HDR path, no DLLs for frame generation, stereo sound, no
      * keyboard or mouse (docs/IOS.md, "Settings") */
-    static const char *const k[] = {"window", "size", "vsync", "frame_generation", "frame_generator", "frame_generation_hud", "hdr", "hdr_paper_white", "hdr_peak",
+    static const char *const k[] = {"window", "size", "vsync", "frame_generator", "frame_generation_hud", "hdr", "hdr_paper_white", "hdr_peak",
                                     "aspect", "audio_output", "kb_controls", "kb_reset", "mouse_camera", "mouse_sensitivity", "mouse_invert_y", "mouse_spin"};
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (!strcmp(key, k[i])) return 1;
 #elif defined(__ANDROID__)
