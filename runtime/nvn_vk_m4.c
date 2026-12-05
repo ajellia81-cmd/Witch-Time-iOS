@@ -1507,29 +1507,6 @@ static DWORD WINAPI warm_main(void *arg) {
         if (gone) printf("nvn_vk_warm: %d fragment stage records of earlier builds left out (not readable by this one)\n", gone);
         n = kept;
     }
-    {   /* [witchtime] (SMO-iOS) the records of earlier builds (every stage kind) are removed: a whole record whose magic is
-         * another build's. One being written now (shorter, or this build's magic) is kept. The game translates such a stage
-         * again when it needs it and writes its record anew. */
-        char pat2[300], path2[400];
-        WIN32_FIND_DATAA fd2;
-        int gone2 = 0; long long bytes2 = 0;
-        snprintf(pat2, sizeof pat2, "%s/stage/*.st", vkc_dir());
-        HANDLE h2 = FindFirstFileA(pat2, &fd2);
-        if (h2 != INVALID_HANDLE_VALUE) {
-            do {
-                if (fd2.cFileName[1] != '_') continue;
-                snprintf(path2, sizeof path2, "%s/stage/%s", vkc_dir(), fd2.cFileName);
-                FILE *f2 = fopen(path2, "rb");
-                uint32_t magic = STAGEREC_MAGIC; long sz = 0;
-                if (!f2) continue;
-                if (fread(&magic, 4, 1, f2) != 1) magic = STAGEREC_MAGIC;
-                fseek(f2, 0, SEEK_END); sz = ftell(f2); fclose(f2);
-                if (magic != STAGEREC_MAGIC && sz >= (long)sizeof(StageRec) / 2 && DeleteFileA(path2)) { gone2++; bytes2 += sz; }
-            } while (FindNextFileA(h2, &fd2));
-            FindClose(h2);
-        }
-        if (gone2) printf("nvn_vk_warm: %d stage records of earlier builds removed (%.1f MB)\n", gone2, (double)bytes2 / 1048576.0);
-    }
     g_warm_total = (LONG64)WARM_NPASS * n;
     printf("nvn_vk_warm: %d fragment stages of the cache are compiled by Metal now, each for the %d passes most used, one at a time, while the game runs (a first use of one not yet done holds its frame as before)\n", n, WARM_NPASS);
     /* [witchtime] (as SMO-iOS) where a cut-short run stopped (warm_done.txt: the marker's name, the stage count, the next
@@ -1606,6 +1583,38 @@ static DWORD WINAPI warm_main(void *arg) {
     free(vh);
     return 0;
 }
+/* [witchtime] (as SMO-iOS) the stage records of earlier builds (every stage kind) are removed, once for each record format
+ * (cache/vk/stage/clean_<magic>.txt), at the start whether or not the warm pass runs: a whole record whose magic is another
+ * build's. One being written now (shorter, or this build's magic) is kept. The game translates such a stage again when it
+ * needs it and writes its record anew. */
+static void stage_recs_clean(void) {
+    char stamp[300];
+    snprintf(stamp, sizeof stamp, "%s/stage/clean_%08x.txt", vkc_dir(), (unsigned)STAGEREC_MAGIC);
+    if (GetFileAttributesA(stamp) != INVALID_FILE_ATTRIBUTES) return;
+    {
+        char pat2[300], path2[400];
+        WIN32_FIND_DATAA fd2;
+        int gone2 = 0; long long bytes2 = 0;
+        snprintf(pat2, sizeof pat2, "%s/stage/*.st", vkc_dir());
+        HANDLE h2 = FindFirstFileA(pat2, &fd2);
+        if (h2 != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd2.cFileName[1] != '_') continue;
+                snprintf(path2, sizeof path2, "%s/stage/%s", vkc_dir(), fd2.cFileName);
+                FILE *f2 = fopen(path2, "rb");
+                uint32_t magic = STAGEREC_MAGIC; long sz = 0;
+                if (!f2) continue;
+                if (fread(&magic, 4, 1, f2) != 1) magic = STAGEREC_MAGIC;
+                fseek(f2, 0, SEEK_END); sz = ftell(f2); fclose(f2);
+                if (magic != STAGEREC_MAGIC && sz >= (long)sizeof(StageRec) / 2 && DeleteFileA(path2)) { gone2++; bytes2 += sz; }
+            } while (FindNextFileA(h2, &fd2));
+            FindClose(h2);
+        }
+        if (gone2) printf("nvn_vk_warm: %d stage records of earlier builds removed (%.1f MB)\n", gone2, (double)bytes2 / 1048576.0);
+    }
+    FILE *f = fopen(stamp, "wb");
+    if (f) { fprintf(f, "records of other formats removed\n"); fclose(f); }
+}
 static void warm_start(void) {                     /* after prep_start */
 #ifdef __APPLE__
     char os[64] = "";
@@ -1616,6 +1625,9 @@ static void warm_start(void) {                     /* after prep_start */
 #else
     const char *os = "";
     g_warm = !D.has_gpl && getenv("WT_VK_WARM") && atoi(getenv("WT_VK_WARM"));
+#endif
+#ifdef WT_IOS
+    stage_recs_clean();
 #endif
     if (!g_warm) return;
     snprintf(g_warm_marker, sizeof g_warm_marker, "%s/compiled4_v%u_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, RS_ON ? 3 : 0, os, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
