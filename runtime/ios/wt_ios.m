@@ -105,6 +105,7 @@ static void observe_app(void) {
 /* ---------------------------------------------------------------- memory, watched */
 int ios_mem_left_mb(void) { return (int)(os_proc_available_memory() >> 20); }
 int nvn_vk_prep_progress(long long *done, long long *total);
+void nvn_vk_prep_suspects(void);
 static void *mem_watch(void *arg) {                     /* a line when the app's memory moved by 150 MB, or every 30 s */
     (void)arg;
     long long last = -1, n = 0;
@@ -119,13 +120,14 @@ static void *mem_watch(void *arg) {                     /* a line when the app's
         malloc_zone_statistics(NULL, &ms);
         long long fp = (long long)(vi.phys_footprint >> 20);
         int ph = nvn_vk_prep_progress(&d, &t);
-        if (last < 0 || fp - last >= 150 || last - fp >= 150 || n % 30 == 0) {
+        if (ph == 1 && (long long)(ms.size_in_use >> 20) >= 1000) nvn_vk_prep_suspects();
+        if (last < 0 || fp - last >= 150 || last - fp >= 150 || n % 120 == 0) {
             printf("ios: memory: %lld MB (malloc %llu MB, the rest the game's memory, Metal and the code), %d MB left before iOS ends the app; shaders: phase %d, %lld of %lld\n",
                    fp, (unsigned long long)(ms.size_in_use >> 20), ios_mem_left_mb(), ph, d, t);
             fflush(stdout);
             last = fp;
         }
-        sleep(1);
+        usleep(250000);                                  /* the preparation's runaway stage grew 2.4 GB in a second */
     }
     return NULL;
 }

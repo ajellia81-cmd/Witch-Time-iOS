@@ -1972,6 +1972,48 @@ static void job_scan(Job *j) {                     /* session 7: a container met
 typedef struct { uint64_t key; uint32_t in_attr, out_attr, dep; int ok, done, early; } PrepSt;
 static PrepSt g_prep_st[1 << 17];
 static LONG64 g_prep_stages, g_prep_fromrec, g_prep_dup, g_prep_had, g_prep_libs, g_prep_tr_tk, g_prep_lib_tk;
+#ifdef WT_IOS
+/* [witchtime] iOS: the stages the workers translate now, and the ones a crashed run was on. The first start went from 0.2 to
+ * 2.5 GB of malloc within a second with the count of finished stages standing still: one stage's translation grows without
+ * end. When the host's memory watch sees it (nvn_vk_prep_suspects, wt_ios.m) the stages under way are written to
+ * cache/vk/prep_skip.txt; a later start leaves them out of the preparation (the game's own path meets them at its draw). */
+static volatile uint64_t g_infl_key[16], g_infl_hb[16];
+static volatile int g_infl_stage[16], g_infl_len[16];
+static volatile LONG g_infl_n;
+static __thread int t_infl = -1;
+static uint64_t g_skip[256];
+static int g_nskip = -1;
+static int prep_skipped(uint64_t key) {
+    if (g_nskip < 0) {
+        EnterCriticalSection(&g_sh_lock);
+        if (g_nskip < 0) {
+            FILE *f = fopen(vkc_file("prep_skip.txt"), "rb");
+            char ln[64];
+            int n = 0;
+            while (f && n < 256 && fgets(ln, sizeof ln, f)) { uint64_t k = strtoull(ln, NULL, 16); if (k) g_skip[n++] = k; }
+            if (f) fclose(f);
+            if (n) printf("nvn_vk_prep: %d stage(s) left out: a run before was ended by iOS while translating them (cache/vk/prep_skip.txt)\n", n);
+            g_nskip = n;
+        }
+        LeaveCriticalSection(&g_sh_lock);
+    }
+    for (int i = 0; i < g_nskip; i++) if (g_skip[i] == key) return 1;
+    return 0;
+}
+void nvn_vk_prep_suspects(void) {                  /* wt_ios.m's memory watch: malloc grew past 1 GB in the preparation */
+    static int done;
+    if (done++) return;
+    FILE *f = fopen(vkc_file("prep_skip.txt"), "ab");
+    for (int i = 0; i < 16 && i < g_infl_n; i++) {
+        uint64_t k = g_infl_key[i];
+        if (!k) continue;
+        printf("nvn_vk_prep: SUSPECT (memory growing): stage %d, code %d bytes, program hash %016llx, key %016llx: left out of the next start's preparation\n", g_infl_stage[i], g_infl_len[i], (unsigned long long)g_infl_hb[i], (unsigned long long)k);
+        if (f) fprintf(f, "%016llx\n", (unsigned long long)k);
+    }
+    if (f) fclose(f);
+    fflush(stdout);
+}
+#endif
 static PrepSt prep_stage(const SSrc *src, const uint32_t *vkey, uint32_t fo, int alone) {
     PrepSt r;
     uint64_t hb = ssrc_hb(src), key = fnv(fnv(fnv(hb, &fo, 4), &src->stage, 4), vkey, 16) * 2 + (uint64_t)(alone != 0);
@@ -1995,11 +2037,23 @@ static PrepSt prep_stage(const SSrc *src, const uint32_t *vkey, uint32_t fo, int
         InterlockedIncrement64(&g_prep_had);
         return r;
     }
+#ifdef WT_IOS
+    if (prep_skipped(key)) {
+        r.key = key; r.ok = 0; r.done = 1;
+        EnterCriticalSection(&g_sh_lock); g_prep_st[i] = r; WakeAllConditionVariable(&g_sh_cv); LeaveCriticalSection(&g_sh_lock);
+        return r;
+    }
+    if (t_infl < 0) { t_infl = (int)InterlockedIncrement(&g_infl_n) - 1; if (t_infl > 15) t_infl = 15; }
+    g_infl_hb[t_infl] = hb; g_infl_stage[t_infl] = src->stage; g_infl_len[t_infl] = src->code_len; g_infl_key[t_infl] = key;
+#endif
     VStage *t = calloc(1, sizeof *t);
     LONG64 t0 = tk();
     t->hb = hb; t->stage = src->stage; t->code_len = src->code_len; t->fo = fo; t->state = 1; t->temp = 1;
     memcpy(t->key, vkey, 16);
     vstage_build(t, src);
+#ifdef WT_IOS
+    g_infl_key[t_infl] = 0;
+#endif
     LONG64 t1 = tk();
     InterlockedIncrement64(&g_prep_stages); if (t->from_rec) InterlockedIncrement64(&g_prep_fromrec);
     InterlockedAdd64(&g_prep_tr_tk, t1 - t0);
