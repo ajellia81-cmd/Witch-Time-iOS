@@ -6713,6 +6713,28 @@ int nvn_vk_prep_progress(long long *done, long long *total) {
     else { *done = *total = 0; }
     return ph;
 }
+/* [witchtime] iOS: one number for the whole first start, shown the same on the game's screen, the line over it and iOS's
+ * own progress (the lock screen, the Dynamic Island): the preparation is about 2 % of the time (17 s), Metal's compile the
+ * rest (an hour). eta: seconds left, -1 not known yet. Returns the phase (0 none). */
+int nvn_vk_prep_overall(double *frac, int *eta, long long *done, long long *total) {
+    static LONG64 t2;                          /* when Metal's compile began */
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    long long d = 0, t = 0;
+    int ph = nvn_vk_prep_progress(&d, &t);
+    double f = t > 0 ? (double)d / (double)t : 0.0;
+    if (f > 1) f = 1;
+    *eta = -1;
+    if (ph == 1) *frac = 0.02 * f;
+    else if (ph == 2) {
+        if (!t2) t2 = tk();
+        double el = (double)(tk() - t2) / (double)fq.QuadPart;
+        *frac = 0.02 + 0.98 * f;
+        if (f > 0.003 && el > 20) *eta = (int)(el * (1.0 - f) / f);
+    } else *frac = 0;
+    if (*frac > 0.999) *frac = 0.999;
+    *done = d; *total = t;
+    return ph;
+}
 static void ios_warm_hold(void) {
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     /* [witchtime] iOS: the game stays held until Metal has compiled every fragment stage too (warm_main, one at a time,

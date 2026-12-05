@@ -376,13 +376,16 @@ static void prep_label_make_in(UIView *root) {
     [NSLayoutConstraint activateConstraints:@[
         [g_prep_label.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
         [g_prep_label.bottomAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.bottomAnchor constant:-24],
-        [g_prep_label.widthAnchor constraintEqualToConstant:560], [g_prep_label.heightAnchor constraintEqualToConstant:58]]];
+        [g_prep_label.widthAnchor constraintEqualToConstant:780], [g_prep_label.heightAnchor constraintEqualToConstant:58]]];
 }
 static void prep_label_tick(void) {
     static int finished;
     static long long last_done = -1;
     static Uint64 last_change, t0;
     if (finished || !g_prep_label) return;
+    {   long long a, b;
+        if (nvn_vk_prep_progress(&a, &b)) return;       /* the first start's shaders: bg_task_tick writes the line */
+    }
     long long q = 0, d = 0;
     nvn_vk_shader_jobs(&q, &d);
     Uint64 now = SDL_GetTicks();
@@ -415,6 +418,7 @@ static void prep_label_tick(void) {
  * older); refused (an older iOS, LiveContainer not passing it on), the work goes on only in the foreground as before,
  * and the log says so. The task's identifier: <bundle id>.shaders (Info.plist BGTaskSchedulerPermittedIdentifiers). */
 int nvn_vk_prep_progress(long long *done, long long *total);      /* nvn_vk_draw.c */
+int nvn_vk_prep_overall(double *frac, int *eta, long long *done, long long *total);      /* nvn_vk_draw.c */
 static id g_bg_task;                                   /* the BGContinuedProcessingTask iOS gave us */
 static int g_bg_state;                                 /* 0 not asked, 1 asked, 2 refused or unavailable, 3 finished */
 /* The fallback (as SMO-iOS): a silent sound keeps the app running with the screen locked or in the background while the
@@ -456,12 +460,23 @@ static void bg_task_tick(void) {
         NSString *ident = nil;
         for (NSString *i in NSBundle.mainBundle.infoDictionary[@"BGTaskSchedulerPermittedIdentifiers"]) if ([i isKindOfClass:NSString.class] && [i hasSuffix:@".bgtask.shaderprep"]) ident = i;
         if (!ident) ident = [NSBundle.mainBundle.bundleIdentifier ?: @"io.github.ajellia81cmd.witchtime" stringByAppendingString:@".bgtask.shaderprep"];
-        BOOL ok = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:ident usingQueue:nil launchHandler:^(BGTask *task) {
-            g_bg_task = task;
-            task.expirationHandler = ^{ printf("ios: background task: iOS ended it (the work goes on when the app is back)\n"); fflush(stdout); };
-            printf("ios: background task: running (the shaders go on in the background, iOS shows the progress)\n");
-            fflush(stdout);
-        }];
+        static BOOL registered, ok;
+        if (!registered) {
+            registered = YES;
+            ok = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:ident usingQueue:nil launchHandler:^(BGTask *task) {
+                task.expirationHandler = ^{
+                    printf("ios: background task: iOS ended it (the work goes on while the app is open; asked for again when it is back)\n"); fflush(stdout);
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (g_bg_task) [(BGTask *)g_bg_task setTaskCompletedWithSuccess:NO];
+                        g_bg_task = nil;
+                        g_bg_state = 0;                  /* asked for again at the next tick in the foreground */
+                    });
+                };
+                dispatch_async(dispatch_get_main_queue(), ^{ g_bg_task = task; });
+                printf("ios: background task: running (the shaders go on in the background, iOS shows the progress)\n");
+                fflush(stdout);
+            }];
+        }
         id req = ((id (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)([req_c alloc], NSSelectorFromString(@"initWithIdentifier:title:subtitle:"),
                                                                                     ident, @"베요네타 3 셰이더 준비", @"처음 한 번만 해요");
         NSError *err = nil;
@@ -469,9 +484,33 @@ static void bg_task_tick(void) {
         else printf("ios: background task: refused (%s%s): the shaders are made in the foreground only\n", ok ? "" : "registration refused; ", err ? err.localizedDescription.UTF8String : "no error");
         fflush(stdout);
     }
+    double of = 0; int eta = -1; long long od = 0, ot = 0;
+    if (ph) nvn_vk_prep_overall(&of, &eta, &od, &ot);
+    NSString *left = eta < 0 ? @"남은 시간 계산 중" : eta >= 3600 ? [NSString stringWithFormat:@"약 %d시간 %d분 남음", eta / 3600, eta % 3600 / 60] : eta >= 60 ? [NSString stringWithFormat:@"약 %d분 남음", (eta + 30) / 60] : @"곧 끝나요";
+    if (ph && g_prep_label) {                           /* the line over the game's screen */
+        NSNumberFormatter *nf = [NSNumberFormatter new]; nf.numberStyle = NSNumberFormatterDecimalStyle;
+        g_prep_label.numberOfLines = 2;
+        g_prep_label.text = [NSString stringWithFormat:@"셰이더 준비 %.1f%% · %@\n%@ %@ / %@ · 잠그거나 다른 앱으로 가도 계속돼요",
+                             of * 100.0, left, ph == 1 ? @"1/2단계 셰이더 변환" : @"2/2단계 Metal 컴파일",
+                             [nf stringFromNumber:@(od)], [nf stringFromNumber:@(ot)]];
+        g_prep_label.hidden = NO;
+    }
+    {   static int last_ph;
+        if (!ph && last_ph && g_prep_label) g_prep_label.hidden = YES;      /* the first start's shaders done */
+        last_ph = ph;
+    }
     if (g_bg_task) {
         NSProgress *pr = [g_bg_task valueForKey:@"progress"];
-        if (ph && t > 0) { pr.totalUnitCount = t + (ph == 1 ? 18000 : 0); pr.completedUnitCount = d; }
+        if (ph) {                                      /* one steady number: iOS's own progress (lock screen, Dynamic Island) */
+            pr.totalUnitCount = 1000; pr.completedUnitCount = (int64_t)(of * 1000.0);
+            SEL ut = NSSelectorFromString(@"updateTitle:subtitle:");
+            static int last_pm = -1;
+            int pm = (int)(of * 1000.0);
+            if (pm != last_pm && [g_bg_task respondsToSelector:ut]) {
+                last_pm = pm;
+                ((void (*)(id, SEL, NSString *, NSString *))objc_msgSend)(g_bg_task, ut, @"베요네타 3 셰이더 준비", [NSString stringWithFormat:@"%.1f%% · %@", of * 100.0, left]);
+            }
+        }
         if (!ph && g_bg_state == 1) {
             g_bg_state = 3;
             [(BGTask *)g_bg_task setTaskCompletedWithSuccess:YES];
@@ -485,7 +524,7 @@ static void bg_task_start(void) {                      /* a timer of its own: th
     static dispatch_source_t tm;
     if (tm) return;
     tm = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    dispatch_source_set_timer(tm, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 4);
+    dispatch_source_set_timer(tm, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC / 2, NSEC_PER_SEC / 8);
     dispatch_source_set_event_handler(tm, ^{ bg_task_tick(); });
     dispatch_resume(tm);
 }

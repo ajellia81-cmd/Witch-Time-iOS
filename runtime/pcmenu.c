@@ -1103,7 +1103,16 @@ static void draw_prep(int W, int H) {
     if (f > 0.005f) para(72 * s, 548 * s, 560 * s * f, 10 * s, C_VIOLET0, C_LAV2, C_LAV, 0.6f, 1, 1);
 }
 /* the render thread (nvn_vk_draw.c): the first-start screen's numbers; reading: the game data is still being read */
+#ifdef WT_IOS
+int nvn_vk_prep_overall(double *frac, int *eta, long long *done, long long *total);      /* nvn_vk_draw.c */
+#endif
 void pcmenu_prep_show(int pct, long long done, long long total, int eta, int reading, const char *info) {
+#ifdef WT_IOS
+    {   /* [witchtime] iOS: the whole first start as one number (the same as the line over the screen and iOS's progress) */
+        double f; int e; long long d, t;
+        if (nvn_vk_prep_overall(&f, &e, &d, &t)) { pct = (int)(f * 100.0); eta = e; }
+    }
+#endif
     AcquireSRWLockExclusive(&g_lock);
     draw_ready();
     if (!g_prep.on || g_prep.pct != pct || g_prep.done != done || g_prep.total != total || g_prep.eta != eta || g_prep.reading != reading) g_ver++;
