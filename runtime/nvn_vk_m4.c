@@ -2130,6 +2130,11 @@ static int prep_skipped(uint64_t key) {
     if (g_nskip < 0) {
         EnterCriticalSection(&g_sh_lock);
         if (g_nskip < 0) {
+            /* the list of the build that found the vertex optimizer's runaway (fixed since: vk_glslang_shim.c) is cleared once */
+            if (GetFileAttributesA(vkc_file("prep_skip_cleared1.txt")) == INVALID_FILE_ATTRIBUTES) {
+                DeleteFileA(vkc_file("prep_skip.txt"));
+                FILE *c = fopen(vkc_file("prep_skip_cleared1.txt"), "wb"); if (c) fclose(c);
+            }
             FILE *f = fopen(vkc_file("prep_skip.txt"), "rb");
             char ln[64];
             int n = 0;
