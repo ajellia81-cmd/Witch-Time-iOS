@@ -392,6 +392,8 @@ static void prep_label_tick(void) {
     static long long last_done = -1;
     static Uint64 last_change, t0;
     if (finished || !g_prep_label) return;
+    if (1) return;      /* [witchtime] no line at the start any more: the pipelines of earlier runs are made ahead while the game
+                         * loads (12 s), the first start's own screen says the rest (asked: it showed at every start) */
     {   long long a, b;
         if (nvn_vk_prep_progress(&a, &b)) return;       /* the first start's shaders: bg_task_tick writes the line */
     }
@@ -704,7 +706,7 @@ int main(int argc, char *argv[]) {
      * new driver makes it again. config/env.txt WT_VK_PREP=0 / WT_VK_WARM=0 turn either off */
     mem_watch_start();
     setenv("WT_VK_PREP_WORKERS", "2", 0);
-    setenv("WT_VK_WORKERS", "3", 0);
+    setenv("WT_VK_WORKERS", "4", 0);       /* pipelines of a new area: 191 draws left out for half a second with 3 (A20 Pro: 6 cores) */
     {   CGRect nb = UIScreen.mainScreen.nativeBounds;     /* pixels, portrait */
         int w = (int)nb.size.width, h = (int)nb.size.height;
         if (w < h) { int t = w; w = h; h = t; }
