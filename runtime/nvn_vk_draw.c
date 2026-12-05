@@ -6744,7 +6744,7 @@ static void ios_warm_hold(void) {
     /* [witchtime] iOS: the game stays held until Metal has compiled every fragment stage too (warm_main, one at a time,
      * after the preparation), so that no first use of a shader compiles it in the game. The same screen, its numbers
      * the stages compiled of all. Closed meanwhile: the next start goes on (warm_main skips what Metal has cached). */
-    if (g_warm_thread) {
+    if (g_warm_thread && !g_warm_bg) {
         LONG64 w0 = tk(), wlog = w0;
         g_ovl.screen = 1;
         g_ios_prep_phase = 2;

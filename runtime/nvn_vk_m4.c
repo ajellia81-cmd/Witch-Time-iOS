@@ -73,6 +73,7 @@ static VkPipelineCache g_pcache;
  * of its own that a later run does not read (12 processes: 246 s for 7,662 stages, and a lone process then compiled them
  * again). About 160 ms a stage, once per macOS version; a marker in the cache folder says it is done. */
 static int g_warm, g_warm_nvs;
+static volatile int g_warm_bg;                     /* [witchtime] the warm pass runs behind the game (a later run: only new jobs), no hold */
 static CRITICAL_SECTION g_ww_lock;                 /* [witchtime] the warm pass: the vertex stages made for the compiles, the list of failures */
 static _Thread_local int t_warm_r;              /* [witchtime] the VkResult of this thread's last compile made ahead */
 static volatile long long g_warm_left = -1;      /* [witchtime] compiles still failing at the end (-1: not finished) */
@@ -1438,202 +1439,267 @@ static void predict_pair(PairRec *pr, int i) {
     g_pred_made++;
     job_push(j);
 }
-/* [witchtime] warm_main's thread: one pipeline with the fragment stage, made and destroyed. */
-/* The passes a fragment stage is compiled for, most used first: what B3 draws with on this driver (704 pipelines of two
- * hours of play: these five are 529 of them). The first two give Metal the two texts of a stage (with its colour
- * output, without); the others cost only Metal's code generation, which is made anew for another attachment format,
- * blend state or write mask. Formats: 122 = B10G11R11 float, 130 = D32 float + S8. */
-static const struct { uint8_t ncolor, blend_on, blend[6]; uint32_t chanmask; } g_warm_pass[] = {
-    {1, 0, {2, 1, 2, 1, 1, 1}, 0xf},               /* opaque */
-    {0, 0, {2, 1, 2, 1, 1, 1}, 0},                 /* depth only */
-    {1, 1, {5, 6, 2, 2, 1, 5}, 0xf},               /* blended: source alpha, one minus source alpha */
-    {1, 0, {2, 1, 2, 1, 1, 1}, 0x7},               /* opaque, alpha not written */
-    {1, 1, {5, 2, 2, 2, 1, 5}, 0xf},               /* added: source alpha, one */
-};
-#define WARM_NPASS ((int)(sizeof g_warm_pass / sizeof g_warm_pass[0]))
-static int pipe_warm(VStage *fs, int pass) {      /* 0 compiled, 3 no vertex stage for its inputs, 4 the pipeline refused */
-    Pipe p;
-    VStage *vs = NULL;
-    EnterCriticalSection(&g_ww_lock);
-    for (int i = 0; i < g_warm_nvs; i++) if (g_warm_vs[i]->out_attr == fs->in_attr) vs = g_warm_vs[i];
-    if (!vs) {                                     /* the vertex stage that writes exactly what this stage reads (all of them vec4, as mx_translate declares them) */
-        char src[2600], *d = src;
-        uint64_t h;
-        if (g_warm_nvs == 256) { LeaveCriticalSection(&g_ww_lock); return 3; }
-        d += sprintf(d, "#version 450\n");
-        for (unsigned n = 0; n < 32; n++) if (fs->in_attr >> n & 1) d += sprintf(d, "layout(location = %u) out vec4 out_attr%u;\n", n, n);
-        d += sprintf(d, "void main() {\n    gl_Position = vec4(0.0);\n");
-        for (unsigned n = 0; n < 32; n++) if (fs->in_attr >> n & 1) d += sprintf(d, "    out_attr%u = vec4(0.0);\n", n);
-        sprintf(d, "}\n");
-        vs = calloc(1, sizeof *vs);
-        vs->out_attr = fs->in_attr; vs->ok = 1; vs->state = 2;
-        vs->mod = module_from_glsl(0, src, "the vertex stage of a compile made ahead", &h);
-        if (!vs->mod) { free(vs); LeaveCriticalSection(&g_ww_lock); return 3; }
-        g_warm_vs[g_warm_nvs++] = vs;
+/* [witchtime] The warm pass, as SMO-iOS (3646ea6, after 130d862 and 4f0f204): MoltenVK writes a stage's Metal text from the
+ * pipeline too, and Metal's cache hits only an identical text. A fragment stage's outputs are padded and typed by each colour
+ * target's format: its text is one per set of target classes ("output shape") of the game's passes. A vertex stage's text
+ * follows only whether each input it reads is an 8- or 16-bit integer (and its sign). So every fragment stage is compiled for
+ * every output shape in pipes.bin, and every vertex stage for each of the game's vertex layouts that differ in that class.
+ * B3 ran one fixed shape (B10G11R11) before: other passes compiled at their first draw (about 30 ms each: a new area's
+ * draws left out). SMO's lesson: the formats themselves gave 966,478 compiles (18 hours); the classes far fewer.
+ * Jobs done are kept (cache/vk/warm_jobs.bin, their ids): a resumed run, or one after more play (new shapes, layouts or
+ * stages), does only what is new. The first full pass holds the game (ios_warm_hold); later ones run behind the game. */
+static int fmt_class(int32_t f) {                  /* components * 16 + bits (8/16/32/64 -> 0..3) * 4 + kind (0 float, 1 uint, 2 sint); else 1000 + f */
+    int c = 0, b = 0, k = 0;
+    if (f >= 2 && f <= 8) { c = (f == 4 || f == 5) ? 3 : 4; b = 0; }
+    else if (f >= 9 && f <= 56) { static const int comps[7] = {1, 2, 3, 3, 4, 4, 4}; int g = (f - 9) / 7, o = (f - 9) % 7; c = comps[g]; b = 0; k = o == 4 ? 1 : o == 5 ? 2 : 0; }
+    else if (f >= 57 && f <= 68) { c = 4; b = 2; int o = (f - 57) % 6; k = o == 4 ? 1 : o == 5 ? 2 : 0; }
+    else if (f >= 70 && f <= 97) { int g = (f - 70) / 7, o = (f - 70) % 7; c = g + 1; b = 1; k = o == 4 ? 1 : o == 5 ? 2 : 0; }
+    else if (f >= 98 && f <= 109) { int g = (f - 98) / 3, o = (f - 98) % 3; c = g + 1; b = 2; k = o == 0 ? 1 : o == 1 ? 2 : 0; }
+    else if (f >= 110 && f <= 121) { int g = (f - 110) / 3, o = (f - 110) % 3; c = g + 1; b = 3; k = o == 0 ? 1 : o == 1 ? 2 : 0; }
+    else if (f == 122 || f == 123) { c = 3; b = 2; }
+    else return 1000 + f;
+    return c * 16 + b * 4 + k;
+}
+static uint64_t warm_hash(const void *p, size_t n, uint64_t h) { const uint8_t *q = p; for (size_t i = 0; i < n; i++) h = (h ^ q[i]) * 0x100000001b3ull; return h; }
+typedef struct { PKey k; uint64_t sig; } WGroup;
+static WGroup *g_wfg; static int g_nwfg;           /* fragment: output shapes, each with one real pass of that shape (its vertex layout cleared) */
+typedef struct { uint32_t lay; uint8_t topo; } WLay;
+static WLay *g_wlay; static int g_nwlay;           /* vertex: the game's layouts (vlayouts.bin numbers) with their point / not-point topology */
+static void warm_groups(void) {
+    FILE *fp = fopen(vkc_file("pipes.bin"), "rb");
+    PipeRec r;
+    int cfg = 0, cl = 0;
+    g_nwfg = g_nwlay = 0;
+    while (fp && fread(&r, sizeof r, 1, fp) == 1) {
+        if (r.magic != PIPEREC_MAGIC || r.compute) continue;
+        if (r.fs_h) {
+            uint64_t sg = 0xcbf29ce484222325ull;
+            int32_t sh[8] = {0};
+            for (int i = 0; i < r.k.ncolor && i < 8; i++) sh[i] = fmt_class(r.k.cfmt[i]);
+            sg = warm_hash(&r.k.ncolor, 1, sg); sg = warm_hash(sh, sizeof sh, sg); sg = warm_hash(&r.k.samples, 1, sg);
+            sg = warm_hash(&r.k.sshade, 1, sg); sg = warm_hash(&r.k.a2c, 1, sg); sg = warm_hash(&r.k.sample_mask, 4, sg);
+            { int dz = r.k.dfmt != 0; sg = warm_hash(&dz, 4, sg); }
+            int i; for (i = 0; i < g_nwfg; i++) if (g_wfg[i].sig == sg) break;
+            if (i == g_nwfg) {
+                if (g_nwfg == cfg) g_wfg = realloc(g_wfg, (size_t)(cfg = cfg ? cfg * 2 : 32) * sizeof *g_wfg);
+                PKey k = r.k; k.vs = k.fs = 0; k.topo_class = 2; pkey_vlay_set(&k, 0);
+                g_wfg[g_nwfg].k = k; g_wfg[g_nwfg].sig = sg; g_nwfg++;
+            }
+        }
+        {   uint32_t lay = pkey_vlay(&r.k);
+            uint8_t topo = r.k.topo_class == 0 ? 0 : 1;
+            if (lay && vlay_of(lay)) {
+                int i; for (i = 0; i < g_nwlay; i++) if (g_wlay[i].lay == lay && g_wlay[i].topo == topo) break;
+                if (i == g_nwlay) { if (g_nwlay == cl) g_wlay = realloc(g_wlay, (size_t)(cl = cl ? cl * 2 : 64) * sizeof *g_wlay); g_wlay[g_nwlay].lay = lay; g_wlay[g_nwlay].topo = topo; g_nwlay++; }
+            }
+        }
     }
-    LeaveCriticalSection(&g_ww_lock);
-    memset(&p, 0, sizeof p);
-    PKey *k = &p.k;
-    k->ncolor = g_warm_pass[pass].ncolor; if (k->ncolor) k->cfmt[0] = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
-    k->dfmt = VK_FORMAT_D32_SFLOAT_S8_UINT; k->samples = 1; k->poly = 2; k->logic = 3; k->sample_mask = 0xffffffffu; k->topo_class = 2;
-    k->chanmask = g_warm_pass[pass].chanmask; k->blend_on = g_warm_pass[pass].blend_on;
-    for (int i = 0; i < 8; i++) memcpy(k->blend[i], g_warm_pass[i ? 0 : pass].blend, 6);
-    p.vs = vs; p.fs = fs; p.warm = 1;
-    LONG64 t0 = tk();
-    pipe_build(&p);
-    InterlockedAdd64(&g_warm_tk, tk() - t0);
-    if (t_warm_r != 0) return 4;
-    InterlockedIncrement64(&g_warm_n);
-    return 0;
+    if (fp) fclose(fp);
+    printf("nvn_vk_warm: the game's pipelines (pipes.bin): %d fragment output shapes (by format class), %d vertex layouts\n", g_nwfg, g_nwlay);
+    for (int i = 0; i < g_nwfg; i++) printf("nvn_vk_warm:   shape %d: %d colour (formats %d %d %d %d), depth %d, %d samples\n", i, g_wfg[i].k.ncolor, g_wfg[i].k.cfmt[0], g_wfg[i].k.cfmt[1], g_wfg[i].k.cfmt[2], g_wfg[i].k.cfmt[3], g_wfg[i].k.dfmt, g_wfg[i].k.samples);
+}
+static VStage *warm_vs_for(uint32_t in_attr) {     /* g_ww_lock held: a vertex stage that writes exactly what the fragment stage reads */
+    for (int i = 0; i < g_warm_nvs; i++) if (g_warm_vs[i]->out_attr == in_attr) return g_warm_vs[i];
+    if (g_warm_nvs == 256) return NULL;
+    char src[3000], *d = src;
+    uint64_t h;
+    d += sprintf(d, "#version 450\n");
+    for (unsigned n = 0; n < 32; n++) if (in_attr >> n & 1) d += sprintf(d, "layout(location = %u) out vec4 out_attr%u;\n", n, n);
+    d += sprintf(d, "void main() {\n    gl_Position = vec4(0.0);\n");
+    for (unsigned n = 0; n < 32; n++) if (in_attr >> n & 1) d += sprintf(d, "    out_attr%u = vec4(0.0);\n", n);
+    sprintf(d, "}\n");
+    VStage *vs = calloc(1, sizeof *vs);
+    vs->out_attr = in_attr; vs->ok = 1; vs->state = 2;
+    vs->mod = module_from_glsl(0, src, "the vertex stage of a compile made ahead", &h);
+    if (!vs->mod) { free(vs); return NULL; }
+    g_warm_vs[g_warm_nvs++] = vs;
+    return vs;
+}
+static VStage *g_warm_fs0;                          /* a fragment stage that reads nothing, for the vertex jobs */
+typedef struct { uint64_t h, id; uint32_t g; uint8_t kind, pad[3]; } WJob;
+static int warm_job(const WJob *j) {               /* 0 done, else why it failed (1 record, 2 SPIR-V, 3 the other stage, 4 pipeline refused) */
+    StageRec r; VkShaderModule mod;
+    if (!stage_rec_read(j->kind, j->h, &r)) return 1;
+    if (!(mod = module_from_spv(r.spv))) return 2;
+    VStage st; memset(&st, 0, sizeof st);
+    vstage_from_rec(&st, &r, j->h, mod);
+    st.stage = j->kind; st.state = 2;
+    Pipe p; memset(&p, 0, sizeof p);
+    p.warm = 1;
+    int why = 0;
+    if (j->kind == 1) {
+        p.k = g_wfg[j->g].k; p.k.topo_class = 2; p.fs = &st;
+        EnterCriticalSection(&g_ww_lock); p.vs = warm_vs_for(st.in_attr); LeaveCriticalSection(&g_ww_lock);
+        if (!p.vs) why = 3;
+    } else {
+        const WLay *l = &g_wlay[j->g];
+        p.k = g_wfg[0].k; p.k.topo_class = l->topo ? 2 : 0; pkey_vlay_set(&p.k, l->lay); p.vs = &st; p.fs = g_warm_fs0;
+        if (!p.fs) why = 3;
+    }
+    if (!why) { t_warm_r = 0; pipe_build(&p); if (t_warm_r != 0) why = 4; }
+    vkDestroyShaderModule(V.device, mod, NULL);
+    return why;
 }
 static int warm_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
-/* [witchtime] the warm pass's workers: each takes the next compile of the list */
-static struct { uint64_t *vh; int n; volatile LONG64 next, cur[8]; LONG64 *why; } g_ww;
-static volatile LONG g_ww_said;
-static int warm_one_next(int k) {                  /* 0: nothing left */
-    LONG64 i = InterlockedIncrement64(&g_ww.next) - 1;
-    if (i >= g_warm_total || g_m4_quit) { g_ww.cur[k] = INT64_MAX; return 0; }
-    g_ww.cur[k] = i;
-    int n = g_ww.n, pass = (int)(i / n), w = 0;
-    uint64_t h1 = g_ww.vh[i % n];
-    StageRec r;
-    VkShaderModule mod;
-    VStage *v, t;
-    EnterCriticalSection(&g_sh_lock);
-    for (v = g_vh[h1 & 4095]; v; v = v->next_h) if (v->h == h1 && v->stage == 1) break;
-    LeaveCriticalSection(&g_sh_lock);
-    if (v && v->warm && !pass) { InterlockedIncrement64(&g_warm_skip); g_ww.cur[k] = INT64_MAX; return 1; }      /* a pipeline of the game was made with it (for which pass is not known: the later rounds take every stage) */
-    if (!stage_rec_read(1, h1, &r)) w = 1;
-    else if (!(mod = module_from_spv(r.spv))) w = 2;
-    else {
-        memset(&t, 0, sizeof t);
-        vstage_from_rec(&t, &r, h1, mod);
-        t.stage = 1; t.state = 2;
-        w = pipe_warm(&t, pass);
-        vkDestroyShaderModule(V.device, mod, NULL);
-    }
-    if (w) {
-        InterlockedIncrement64(&g_warm_fail);
-        EnterCriticalSection(&g_ww_lock);
-        g_ww.why[w]++;
-        FILE *ff = fopen(vkc_file("warm_failed.txt"), "ab"); if (ff) { fprintf(ff, "%016llx %d %d\n", (unsigned long long)h1, pass, w); fclose(ff); }
-        LeaveCriticalSection(&g_ww_lock);
-        if (InterlockedIncrement(&g_ww_said) <= 8) { if (w == 4) printf("nvn_vk_warm: stage %016llx, pass %d: the pipeline was refused (VkResult %d)\n", (unsigned long long)h1, pass, t_warm_r); else printf("nvn_vk_warm: stage %016llx, pass %d: %s\n", (unsigned long long)h1, pass, w == 1 ? "its record could not be read" : w == 2 ? "no SPIR-V file" : "no vertex stage for its inputs"); }
-    }
-    g_ww.cur[k] = INT64_MAX;
-    return 1;
-}
-static DWORD WINAPI warm_worker(void *arg) {
-    int k = (int)(intptr_t)arg;
-#ifndef WT_IOS
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-#endif
-    while (warm_one_next(k)) {}
-    return 0;
-}
-static DWORD WINAPI warm_main(void *arg) {
-    (void)arg;
-#ifndef WT_IOS
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);      /* (iOS: the game is held for it; the lowest priority all but stopped it in the background) */
-#endif
-    InitializeCriticalSection(&g_ww_lock);
-    while (!g_m4_quit && g_prep_thread && g_prep_state != 2 && g_prep_state != 3) Sleep(500);      /* after the preparation: its records are what is compiled */
-    char pat[300];
-    WIN32_FIND_DATAA fd;
-    uint64_t *vh = NULL;                           /* the variants of the fragment stage records */
-    int n = 0, cap = 0;
-    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-    LONG64 t0 = tk(), last = t0;
+static int warm_list(int kind, uint64_t **out) {   /* the stage records of this build of a kind, sorted */
+    char pat[300]; WIN32_FIND_DATAA fd;
+    uint64_t *vh = NULL; int n = 0, cap = 0;
     snprintf(pat, sizeof pat, "%s/*.st", vkc_file("stage"));
     HANDLE h = FindFirstFileA(pat, &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
-            if (fd.cFileName[0] != '1' || fd.cFileName[1] != '_') continue;
+            if (fd.cFileName[0] != '0' + kind || fd.cFileName[1] != '_') continue;
             if (n == cap) vh = realloc(vh, (size_t)(cap = cap ? cap * 2 : 4096) * sizeof *vh);
             vh[n++] = strtoull(fd.cFileName + 2, NULL, 16);
         } while (FindNextFileA(h, &fd));
         FindClose(h);
     }
-    qsort(vh, (size_t)n, sizeof *vh, warm_cmp);    /* the same order in every run: one that was cut short finds its first part in Metal's cache */
-    {   /* [witchtime] (SMO-iOS) only the records this build can read: those of earlier builds are not failures to count */
-        int kept = 0, gone = 0; StageRec r0;
-        for (int i = 0; i < n; i++) { if (stage_rec_read(1, vh[i], &r0)) vh[kept++] = vh[i]; else gone++; }
-        if (gone) printf("nvn_vk_warm: %d fragment stage records of earlier builds left out (not readable by this one)\n", gone);
-        n = kept;
+    int kept = 0; StageRec r;
+    for (int i = 0; i < n; i++) if (stage_rec_read(kind, vh[i], &r)) vh[kept++] = vh[i];
+    qsort(vh, (size_t)kept, sizeof *vh, warm_cmp);
+    *out = vh;
+    return kept;
+}
+/* jobs done: an open-addressed set of ids */
+static uint64_t *g_wdone; static LONG64 g_wdone_cap, g_wdone_n;
+static int wdone_has(uint64_t id) { if (!g_wdone_cap) return 0; LONG64 i = (LONG64)(id % (uint64_t)g_wdone_cap); while (g_wdone[i]) { if (g_wdone[i] == id) return 1; i = (i + 1) % g_wdone_cap; } return 0; }
+static void wdone_add(uint64_t id) {
+    if (!id) id = 1;
+    if ((g_wdone_n + 1) * 2 > g_wdone_cap) {
+        LONG64 oc = g_wdone_cap; uint64_t *o = g_wdone;
+        g_wdone_cap = oc ? oc * 2 : 1 << 20; g_wdone = calloc((size_t)g_wdone_cap, 8); g_wdone_n = 0;
+        for (LONG64 i = 0; i < oc; i++) if (o[i]) wdone_add(o[i]);
+        free(o);
     }
-    g_warm_total = (LONG64)WARM_NPASS * n;
-    printf("nvn_vk_warm: %d fragment stages of the cache are compiled by Metal now, each for the %d passes most used, one at a time, while the game runs (a first use of one not yet done holds its frame as before)\n", n, WARM_NPASS);
-    /* [witchtime] (as SMO-iOS) where a cut-short run stopped (warm_done.txt: the marker's name, the stage count, the next
-     * compile; saved every 20 s) and why each compile failed (warm_failed.txt: "<stage> <pass> <why>", 1 no record, 2 no
-     * SPIR-V, 3 no vertex stage, 4 the pipeline refused): the failures are tried once more at the end. */
-    LONG64 start = 0, why[5] = {0};
-    const char *mname = strrchr(g_warm_marker, '/') ? strrchr(g_warm_marker, '/') + 1 : g_warm_marker;
-    {   FILE *f = fopen(vkc_file("warm_done.txt"), "rb"); char nm[200] = ""; long long i0 = 0; int n0 = 0;
-        if (f) { if (fscanf(f, "%199s %d %lld", nm, &n0, &i0) == 3 && !strcmp(nm, mname) && n0 == n && i0 > 0 && i0 <= g_warm_total) start = i0; fclose(f); }
+    if (wdone_has(id)) return;
+    LONG64 i = (LONG64)(id % (uint64_t)g_wdone_cap); while (g_wdone[i]) i = (i + 1) % g_wdone_cap;
+    g_wdone[i] = id; g_wdone_n++;
+}
+static struct { WJob *jobs; LONG64 nj; volatile LONG64 next; LONG64 *why; FILE *jf; WJob *failed; LONG64 nfail, cfail; } g_ww;
+static int warm_one_next(int k) {                  /* 0: nothing left */
+    (void)k;
+    for (;;) {
+        LONG64 i = InterlockedIncrement64(&g_ww.next) - 1;
+        if (i >= g_ww.nj || g_m4_quit) return 0;
+        const WJob *j = &g_ww.jobs[i];
+        if (wdone_has(j->id)) continue;            /* (read while others add: a miss only compiles it twice) */
+        int w = warm_job(j);
+        EnterCriticalSection(&g_ww_lock);
+        if (w) {
+            g_warm_fail++; g_ww.why[w]++;
+            if (g_ww.nfail == g_ww.cfail) g_ww.failed = realloc(g_ww.failed, (size_t)(g_ww.cfail = g_ww.cfail ? g_ww.cfail * 2 : 256) * sizeof *g_ww.failed);
+            g_ww.failed[g_ww.nfail++] = *j;
+            static int nsaid; if (nsaid++ < 8) printf("nvn_vk_warm: stage %d_%016llx (group %u): %s%s\n", j->kind, (unsigned long long)j->h, j->g, w == 1 ? "its record could not be read" : w == 2 ? "no SPIR-V file" : w == 3 ? "no partner stage" : "the pipeline was refused", "");
+        } else {
+            wdone_add(j->id); g_warm_n++;
+            if (g_ww.jf) { fwrite(&j->id, 8, 1, g_ww.jf); if ((g_warm_n & 255) == 0) fflush(g_ww.jf); }
+        }
+        LeaveCriticalSection(&g_ww_lock);
+        return 1;
     }
-    if (start) { g_warm_skip += start; printf("nvn_vk_warm: goes on from compile %lld of %lld (an earlier run stopped there)\n", (long long)start, (long long)g_warm_total); }
-    else DeleteFileA(vkc_file("warm_failed.txt"));
-    LONG64 last_save = tk();
-#define WARM_SAVE(i_) do { FILE *f_ = fopen(vkc_file("warm_done.txt"), "wb"); if (f_) { fprintf(f_, "%s %d %lld\n", mname, n, (long long)(i_)); fclose(f_); } } while (0)
-    /* [witchtime] several compiles at once (Metal's compiler service takes them side by side): one at a time made 6 a
-     * second on an A20 Pro, about 1 h 45 min for B3's 38,290 */
-    g_ww.vh = vh; g_ww.n = n; g_ww.next = start; g_ww.why = why;
-    for (int k = 0; k < 8; k++) g_ww.cur[k] = INT64_MAX;
-    int nth = 1;
-#ifdef WT_IOS
-    nth = 3;
+}
+static DWORD WINAPI warm_worker(void *arg) {
+    (void)arg;
+    if (g_warm_bg) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    while (warm_one_next(1)) {}
+    return 0;
+}
+static const char *warm_os(void) {
+    static char os[64];
+#ifdef __APPLE__
+    if (!os[0]) { size_t len = sizeof os - 1; int sysctlbyname(const char *, void *, size_t *, void *, size_t); if (sysctlbyname("kern.osversion", os, &len, NULL, 0) != 0) strcpy(os, "unknown"); }
+#else
+    if (!os[0]) strcpy(os, "any");
 #endif
+    return os;
+}
+static DWORD WINAPI warm_main(void *arg) {
+    (void)arg;
+    if (g_warm_bg) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);      /* behind the game (only what is new) */
+    InitializeCriticalSection(&g_ww_lock);
+    while (!g_m4_quit && g_prep_thread && g_prep_state != 2 && g_prep_state != 3) Sleep(500);      /* after the preparation: its records are what is compiled */
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    LONG64 t0 = tk(), last = t0, why[5] = {0};
+    warm_groups();
+    uint64_t *fsh = NULL, *vsh = NULL;
+    int nfs = warm_list(1, &fsh), nvs = warm_list(0, &vsh);
+    if (!g_warm_fs0) {
+        uint64_t h; VStage *f = calloc(1, sizeof *f);
+        f->ok = 1; f->state = 2; f->stage = 1;
+        f->mod = module_from_glsl(1, "#version 450\nvoid main() {}\n", "a fragment stage of the compiles made ahead", &h);
+        if (f->mod) g_warm_fs0 = f; else free(f);
+    }
+    WJob *jobs = NULL; LONG64 nj = 0, cj = 0;
+#define WJ_ADD(k_, h_, g_, id_) do { if (nj == cj) jobs = realloc(jobs, (size_t)(cj = cj ? cj * 2 : 65536) * sizeof *jobs); jobs[nj].kind = (k_); jobs[nj].h = (h_); jobs[nj].g = (g_); jobs[nj].id = (id_); nj++; } while (0)
+    for (int g = 0; g < g_nwfg; g++) for (int i = 0; i < nfs; i++) WJ_ADD(1, fsh[i], (uint32_t)g, warm_hash(&g_wfg[g].sig, 8, fsh[i] * 3 + 1));
+    LONG64 nfj = nj;
+    if (g_nwfg) {
+        StageRec r;
+        for (int i = 0; i < nvs; i++) {
+            if (!stage_rec_read(0, vsh[i], &r)) continue;
+            uint64_t seen[256]; int ns = 0;
+            for (int l = 0; l < g_nwlay; l++) {
+                const VLay *vl = vlay_of(g_wlay[l].lay);
+                if (!vl) continue;
+                uint64_t sg = 0xcbf29ce484222325ull; int ok = 1;
+                for (int loc = 0; loc < 16 && ok; loc++) if (r.in_attr >> loc & 1) {
+                    int fmt = -1;
+                    for (uint32_t a = 0; a < vl->na; a++) if (vl->a[a].location == (uint32_t)loc) fmt = (int)vl->a[a].format;
+                    if (fmt < 0) { ok = 0; break; }      /* the layout lacks an input this stage reads */
+                    int fc = fmt_class(fmt), vc = 0;
+                    if (fc < 1000) { int bb = (fc >> 2) & 3, kk = fc & 3; if (bb <= 1 && kk) vc = 1 + bb * 2 + (kk - 1); }
+                    sg = warm_hash(&loc, 4, sg); sg = warm_hash(&vc, 4, sg);
+                }
+                if (!ok) continue;
+                sg = warm_hash(&g_wlay[l].topo, 1, sg);
+                int dd = 0; for (int q = 0; q < ns; q++) if (seen[q] == sg) { dd = 1; break; }
+                if (dd || ns == 256) continue;
+                seen[ns++] = sg;
+                WJ_ADD(0, vsh[i], (uint32_t)l, warm_hash(&sg, 8, vsh[i] * 5 + 2));
+            }
+        }
+    }
+#undef WJ_ADD
+    /* what is done already, for this iOS build (an update empties Metal's cache: started again then) */
+    {   int fresh = 1; FILE *f = fopen(vkc_file("warm_state.txt"), "rb"); char os[64] = "";
+        if (f) { if (fscanf(f, "%63s", os) == 1 && !strcmp(os, warm_os())) fresh = 0; fclose(f); }
+        if (fresh) DeleteFileA(vkc_file("warm_jobs.bin"));
+        f = fopen(vkc_file("warm_jobs.bin"), "rb"); uint64_t id;
+        while (f && fread(&id, 8, 1, f) == 1) wdone_add(id);
+        if (f) fclose(f);
+        f = fopen(vkc_file("warm_state.txt"), "wb"); if (f) { fprintf(f, "%s %lld\n", warm_os(), (long long)nj); fclose(f); }
+    }
+    LONG64 already = 0; for (LONG64 i = 0; i < nj; i++) if (wdone_has(jobs[i].id)) already++;
+    g_warm_total = nj; g_warm_skip = already;
+    printf("nvn_vk_warm: %lld compiles by Metal: %d fragment stages x %d output shapes = %lld, %d vertex stages with their layouts = %lld; %lld done before (%s)%s\n",
+           (long long)nj, nfs, g_nwfg, (long long)nfj, nvs, (long long)(nj - nfj), (long long)already, warm_os(), g_warm_bg ? "; behind the game (only what is new)" : "");
+    fflush(stdout);
+    g_ww.jobs = jobs; g_ww.nj = nj; g_ww.next = 0; g_ww.why = why; g_ww.jf = fopen(vkc_file("warm_jobs.bin"), "ab"); g_ww.nfail = 0;
+    int nth = g_warm_bg ? 1 : 3;
     if (getenv("WT_VK_WARM_THREADS")) nth = atoi(getenv("WT_VK_WARM_THREADS"));
     if (nth < 1) nth = 1; if (nth > 8) nth = 8;
-    printf("nvn_vk_warm: %d compiles at a time\n", nth);
     HANDLE th[8];
-    for (int k = 1; k < nth; k++) th[k] = CreateThread(NULL, 0, warm_worker, (void *)(intptr_t)k, 0, NULL);
-    for (;;) {                                     /* this thread is worker 0 as well, and it saves and reports */
-        if (!warm_one_next(0)) break;
-        if (tk() - last_save > 20 * fq.QuadPart) {
-            LONG64 lo = g_ww.next;                  /* every compile below the lowest one under way is done */
-            for (int k = 0; k < nth; k++) if (g_ww.cur[k] < lo) lo = g_ww.cur[k];
-            last_save = tk(); WARM_SAVE(lo);
-        }
-        if (tk() - last > 60 * fq.QuadPart) { last = tk(); printf("nvn_vk_warm: %lld of %lld compiles (%.0f s); failed: record %lld, SPIR-V %lld, vertex stage %lld, pipeline %lld\n", (long long)(g_warm_n + g_warm_skip + g_warm_fail), (long long)g_warm_total, (double)(last - t0) / (double)fq.QuadPart, (long long)why[1], (long long)why[2], (long long)why[3], (long long)why[4]); fflush(stdout); }
+    for (int k = 1; k < nth; k++) th[k] = CreateThread(NULL, 0, warm_worker, NULL, 0, NULL);
+    while (warm_one_next(0)) {
+        if (tk() - last > 60 * fq.QuadPart) { last = tk(); printf("nvn_vk_warm: %lld of %lld (%.0f s); failed: record %lld, SPIR-V %lld, partner %lld, pipeline %lld\n", (long long)(g_warm_n + g_warm_skip + g_warm_fail), (long long)nj, (double)(last - t0) / (double)fq.QuadPart, (long long)why[1], (long long)why[2], (long long)why[3], (long long)why[4]); fflush(stdout); }
     }
     for (int k = 1; k < nth; k++) if (th[k]) { WaitForSingleObject(th[k], INFINITE); CloseHandle(th[k]); }
-    if (g_m4_quit) {
-        LONG64 lo = g_ww.next;
-        for (int k = 0; k < nth; k++) if (g_ww.cur[k] < lo) lo = g_ww.cur[k];
-        WARM_SAVE(lo);
-    }
-    else {
-        /* the failures once more: a refusal under memory pressure or a record written meanwhile may pass now */
-        long long tried = 0, left = 0;
-        FILE *f = fopen(vkc_file("warm_failed.txt"), "rb");
-        unsigned long long fh; int fp_, fw;
-        typedef struct { uint64_t h; int pass, w; } WF;
-        WF *wf = NULL; int nwf = 0, cwf = 0;
-        while (f && fscanf(f, "%llx %d %d", &fh, &fp_, &fw) == 3) { if (nwf == cwf) wf = realloc(wf, (size_t)(cwf = cwf ? cwf * 2 : 256) * sizeof *wf); wf[nwf].h = fh; wf[nwf].pass = fp_; wf[nwf++].w = fw; }
-        if (f) fclose(f);
-        FILE *fo = nwf ? fopen(vkc_file("warm_failed.txt"), "wb") : NULL;
-        for (int k = 0; k < nwf && !g_m4_quit; k++) {
-            StageRec r; VkShaderModule mod; VStage t; int w;
-            tried++;
-            if (wf[k].pass < 0 || wf[k].pass >= WARM_NPASS) continue;
-            if (!stage_rec_read(1, wf[k].h, &r)) w = 1;
-            else if (!(mod = module_from_spv(r.spv))) w = 2;
-            else { memset(&t, 0, sizeof t); vstage_from_rec(&t, &r, wf[k].h, mod); t.stage = 1; t.state = 2; w = pipe_warm(&t, wf[k].pass); vkDestroyShaderModule(V.device, mod, NULL); }
-            if (w) { left++; if (fo) fprintf(fo, "%016llx %d %d\n", (unsigned long long)wf[k].h, wf[k].pass, w); }
+    long long left = -1;
+    if (!g_m4_quit) {                              /* the failures once more */
+        left = 0;
+        for (LONG64 k = 0; k < g_ww.nfail && !g_m4_quit; k++) {
+            if (warm_job(&g_ww.failed[k])) left++;
+            else { wdone_add(g_ww.failed[k].id); if (g_ww.jf) fwrite(&g_ww.failed[k].id, 8, 1, g_ww.jf); }
         }
-        if (fo) fclose(fo);
-        free(wf);
-        if (!left) DeleteFileA(vkc_file("warm_failed.txt"));
-        DeleteFileA(vkc_file("warm_done.txt"));
         FILE *fp = fopen(g_warm_marker, "wb");
-        if (fp) { fprintf(fp, "%d fragment stages, %lld failed after a second try\n", n, left); fclose(fp); }
-        printf("nvn_vk_warm: FINISHED: %lld compiles in %.0f s (%lld left out: a pipeline of the game had them compiled or an earlier run did); failed the first time: record %lld, SPIR-V %lld, vertex stage %lld, pipeline %lld; tried again %lld, still failing %lld (cache/vk/warm_failed.txt; the game compiles those at their first draw); marker %s\n",
-               (long long)g_warm_n, (double)(tk() - t0) / (double)fq.QuadPart, (long long)g_warm_skip, (long long)why[1], (long long)why[2], (long long)why[3], (long long)why[4], tried, left, g_warm_marker);
+        if (fp) { fprintf(fp, "%lld compiles, %lld failed after a second try\n", (long long)nj, left); fclose(fp); }
+        printf("nvn_vk_warm: FINISHED: %lld compiled now in %.0f s, %lld done before; failed the first time: record %lld, SPIR-V %lld, partner %lld, pipeline %lld; still failing after a second try %lld; marker %s\n",
+               (long long)g_warm_n, (double)(tk() - t0) / (double)fq.QuadPart, (long long)already, (long long)why[1], (long long)why[2], (long long)why[3], (long long)why[4], left, g_warm_marker);
         g_warm_left = left;
     }
-#undef WARM_SAVE
-    free(vh);
+    if (g_ww.jf) { fclose(g_ww.jf); g_ww.jf = NULL; }
+    fflush(stdout);
+    free(fsh); free(vsh); free(jobs); free(g_ww.failed); g_ww.failed = NULL; g_ww.jobs = NULL;
     return 0;
 }
 /* [witchtime] (as SMO-iOS) the stage records of earlier builds (every stage kind) are removed, once for each record format
@@ -1683,10 +1749,11 @@ static void warm_start(void) {                     /* after prep_start */
     stage_recs_clean();
 #endif
     if (!g_warm) return;
-    snprintf(g_warm_marker, sizeof g_warm_marker, "%s/compiled4_v%u_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, RS_ON ? 3 : 0, os, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    snprintf(g_warm_marker, sizeof g_warm_marker, "%s/compiled5_v%u_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, RS_ON ? 3 : 0, os, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
     if (GetFileAttributesA(g_warm_marker) != INVALID_FILE_ATTRIBUTES && !(getenv("WT_VK_WARM") && atoi(getenv("WT_VK_WARM")) == 2)) {
-        printf("nvn_vk_warm: the fragment stages of the cache were compiled by Metal in an earlier run (%s; WT_VK_WARM=2 does it again)\n", g_warm_marker);
-        return;
+        /* [witchtime] the full pass was done: what more play added (shapes, layouts, stages) is compiled behind the game */
+        printf("nvn_vk_warm: the full pass was done in an earlier run (%s); what is new since runs behind the game\n", g_warm_marker);
+        g_warm_bg = 1;
     }
     g_warm_thread = CreateThread(NULL, 0, warm_main, NULL, 0, NULL);
 }
