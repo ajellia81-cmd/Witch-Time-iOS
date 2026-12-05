@@ -401,7 +401,10 @@ def step_app(repo, host_objs, check):
     log('linked %s: %.0f MB in %.0f s' % (exe, os.path.getsize(exe) / 2 ** 20, time.time() - t0))
     with open(os.path.join(REPO, 'packaging', 'ios', 'Info.plist'), 'rb') as f:
         info = plistlib.load(f)
-    info['BGTaskSchedulerPermittedIdentifiers'] = [BUNDLE_ID + '.shaders']      # wt_ios.m: the first start's shaders in the background (iOS 26)
+    # wt_ios.m: the first start's shaders in the background (iOS 26). The ".bgtask." part is what LiveContainer's fix for
+    # background task identifiers maps to its own (as SMO-iOS); the audio mode: the silent sound that keeps the app running
+    info['BGTaskSchedulerPermittedIdentifiers'] = [BUNDLE_ID + '.bgtask.shaderprep']
+    info['UIBackgroundModes'] = ['audio', 'processing']
     info.update({'CFBundleIdentifier': BUNDLE_ID, 'CFBundleExecutable': APP, 'CFBundleShortVersionString': VERSION,
                  'CFBundleVersion': VERSION, 'MinimumOSVersion': IOS_MIN})
     with open(os.path.join(app, 'Info.plist'), 'wb') as f:

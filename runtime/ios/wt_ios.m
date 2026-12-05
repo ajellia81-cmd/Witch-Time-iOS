@@ -42,6 +42,7 @@
 #include <dirent.h>
 #include <math.h>
 #include <pthread.h>
+#import <AVFoundation/AVFoundation.h>
 #include <malloc/malloc.h>
 
 int wt_host_main(int argc, char **argv);                 /* boot.c */
@@ -414,14 +415,45 @@ static void prep_label_tick(void) {
 int nvn_vk_prep_progress(long long *done, long long *total);      /* nvn_vk_draw.c */
 static id g_bg_task;                                   /* the BGContinuedProcessingTask iOS gave us */
 static int g_bg_state;                                 /* 0 not asked, 1 asked, 2 refused or unavailable, 3 finished */
+/* The fallback (as SMO-iOS): a silent sound keeps the app running with the screen locked or in the background while the
+ * first start's shaders are made (UIBackgroundModes audio; LiveContainer's own Info.plist has it too). */
+static AVAudioEngine *g_keep_engine;
+static AVAudioPlayerNode *g_keep_node;
+static void keepalive(int on) {
+    AVAudioSession *as = AVAudioSession.sharedInstance;
+    NSError *err = nil;
+    if (on && !g_keep_engine) {
+        [as setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:&err];
+        [as setActive:YES error:&err];
+        g_keep_engine = [AVAudioEngine new];
+        g_keep_node = [AVAudioPlayerNode new];
+        AVAudioFormat *fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100 channels:2];
+        [g_keep_engine attachNode:g_keep_node];
+        [g_keep_engine connect:g_keep_node to:g_keep_engine.mainMixerNode format:fmt];
+        AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:44100];
+        buf.frameLength = 44100;
+        [g_keep_node scheduleBuffer:buf atTime:nil options:AVAudioPlayerNodeBufferLoops completionHandler:nil];
+        if (![g_keep_engine startAndReturnError:&err]) printf("ios: shaders: the silent sound did not start (%s): the work stops in the background\n", err.localizedDescription.UTF8String);
+        else { [g_keep_node play]; printf("ios: shaders: a silent sound keeps the app running in the background\n"); }
+    } else if (!on && g_keep_engine) {
+        [g_keep_node stop]; [g_keep_engine stop];
+        g_keep_engine = nil; g_keep_node = nil;
+        printf("ios: shaders: the silent sound stopped\n");
+    }
+    fflush(stdout);
+}
 static void bg_task_tick(void) {
     long long d = 0, t = 0;
     int ph = nvn_vk_prep_progress(&d, &t);
+    if (ph && !g_keep_engine && !g_hold) keepalive(1);
+    if (!ph && g_keep_engine) keepalive(0);
     if (ph && g_bg_state == 0 && !g_hold) {
         g_bg_state = 2;
         Class req_c = NSClassFromString(@"BGContinuedProcessingTaskRequest");
         if (!req_c) { printf("ios: background task: this iOS has no continued processing tasks (iOS 26): the shaders are made in the foreground only\n"); return; }
-        NSString *ident = [NSBundle.mainBundle.bundleIdentifier ?: @"io.github.ajellia81cmd.witchtime" stringByAppendingString:@".shaders"];
+        NSString *ident = nil;
+        for (NSString *i in NSBundle.mainBundle.infoDictionary[@"BGTaskSchedulerPermittedIdentifiers"]) if ([i isKindOfClass:NSString.class] && [i hasSuffix:@".bgtask.shaderprep"]) ident = i;
+        if (!ident) ident = [NSBundle.mainBundle.bundleIdentifier ?: @"io.github.ajellia81cmd.witchtime" stringByAppendingString:@".bgtask.shaderprep"];
         BOOL ok = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:ident usingQueue:nil launchHandler:^(BGTask *task) {
             g_bg_task = task;
             task.expirationHandler = ^{ printf("ios: background task: iOS ended it (the work goes on when the app is back)\n"); fflush(stdout); };
