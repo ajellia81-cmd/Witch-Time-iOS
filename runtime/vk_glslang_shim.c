@@ -104,7 +104,23 @@ int wt_glsl_to_spirv(int stage, const char *src, uint32_t **words, size_t *count
 #ifdef __APPLE__
         static long opt_from = -1;                 /* WT_VK_SPVOPT=<words>: modules of that many words or more (0 = every one, -1 = none) */
         if (opt_from == -1) { const char *e = getenv("WT_VK_SPVOPT"); opt_from = e ? (atol(e) < 0 ? -2 : atol(e)) : 32768; }
+#ifdef WT_IOS
+        /* [witchtime] iOS: fragment stages only. Two vertex stages of 22 KB of code (B3's first start) took malloc from 0.2 to
+         * 4.9 GB within five seconds with the finished count standing still, the app ended by iOS; the optimizer is what the
+         * Metal compiler needed for the largest fragment stages (below). One at a time, each logged. */
+        if (ok && stage != 1 && opt_from >= 0 && *count >= (size_t)opt_from) {
+            static int said;
+            if (!said++) { printf("spirv-opt: iOS: vertex and other non-fragment stages are not optimized (the first was %zu KB)\n", (*count * 4) >> 10); fflush(stdout); }
+        }
+        if (ok && stage == 1 && opt_from >= 0 && *count >= (size_t)opt_from) {
+            static pthread_mutex_t opt_lock = PTHREAD_MUTEX_INITIALIZER;
+            pthread_mutex_lock(&opt_lock);
+            long long om0, of0 = mem_mb(&om0);
+            struct timespec ot0, ot1; clock_gettime(CLOCK_MONOTONIC, &ot0);
+            size_t was = *count;
+#else
         if (ok && opt_from >= 0 && *count >= (size_t)opt_from) {
+#endif
             /* [witchtime] macOS: the large modules (128 KB and more: optimizing all 8,000 doubled the first-run
              * preparation) go through SPIRV-Tools' optimizer (its performance passes, as `spirv-opt -O`). The translator
              * keeps every register in a variable; MoltenVK turns the module into Metal source as it stands, and Apple's
@@ -124,6 +140,13 @@ int wt_glsl_to_spirv(int stage, const char *src, uint32_t **words, size_t *count
             if (out) spvBinaryDestroy(out);
             spvOptimizerOptionsDestroy(oo);
             spvOptimizerDestroy(opt);
+#ifdef WT_IOS
+            long long om1, of1 = mem_mb(&om1);
+            clock_gettime(CLOCK_MONOTONIC, &ot1);
+            long ms_ = (long)((ot1.tv_sec - ot0.tv_sec) * 1000 + (ot1.tv_nsec - ot0.tv_nsec) / 1000000);
+            if (ms_ > 500 || of1 - of0 > 200) { printf("spirv-opt: a fragment stage of %zu KB -> %zu KB in %ld ms; memory %lld -> %lld MB (malloc %lld -> %lld)\n", (was * 4) >> 10, (*count * 4) >> 10, ms_, of0, of1, om0, om1); fflush(stdout); }
+            pthread_mutex_unlock(&opt_lock);
+#endif
         }
 #endif
     }
