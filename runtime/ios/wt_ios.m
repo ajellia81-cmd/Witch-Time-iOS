@@ -560,10 +560,10 @@ static void bg_task_tick(void) {
             pr.totalUnitCount = 1000000; pr.completedUnitCount = (int64_t)(of * 1000000.0);      /* fine steps: iOS ends a task whose progress stands still (SMO-iOS) */
             SEL ut = NSSelectorFromString(@"updateTitle:subtitle:");
             static int last_pm = -1;
-            int pm = (int)(of * 1000.0);
+            int pm = (int)(of * 100.0);                /* the subtitle once a percent (iOS may drop an activity updated too often) */
             if (pm != last_pm && [g_bg_task respondsToSelector:ut]) {
                 last_pm = pm;
-                ((void (*)(id, SEL, NSString *, NSString *))objc_msgSend)(g_bg_task, ut, @"베요네타 3 셰이더 준비", [NSString stringWithFormat:@"%.1f%% · %@", of * 100.0, left]);
+                ((void (*)(id, SEL, NSString *, NSString *))objc_msgSend)(g_bg_task, ut, @"베요네타 3 셰이더 준비", [NSString stringWithFormat:@"%d%% · %@", pm, left]);
             }
         }
         if ((!ph || nvn_vk_warm_over()) && g_bg_state == 1) {

@@ -282,7 +282,7 @@ static void fgd_shutdown(void) { if (GD.ok == 1) { if (GD.h) DL.release(GD.h); i
  * the HUD of N laid over it where N differs from its HUD-less copy. Things that move on their own get the camera's motion
  * only (the vectors have nothing else): they keep their place of N in the made picture. One compute pass, 8x8 groups. */
 static const char k_fg_warp[] =
-    "#version 450\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+    "#version 450\n#extension GL_EXT_samplerless_texture_functions : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
     "layout(set = 0, binding = 0) uniform texture2D cur;\nlayout(set = 0, binding = 1) uniform texture2D bare;\n"
     "layout(set = 0, binding = 2) uniform texture2D mv;\nlayout(set = 0, binding = 3, FMT) writeonly uniform image2D outp;\n"
     "layout(set = 0, binding = 4) uniform sampler lin;\n"
