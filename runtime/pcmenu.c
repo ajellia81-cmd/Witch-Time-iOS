@@ -383,7 +383,30 @@ static const Rgb C_PEARL = {242, 237, 238}, C_PEARL_LO = {218, 209, 211}, C_INK 
                  C_VIOLET = {208, 73, 106}, C_VIOLET0 = {196, 60, 90}, C_LAV = {236, 144, 166}, C_LAV2 = {230, 117, 143}, C_LILAC = {247, 204, 215},
                  C_WHITE = {255, 255, 255}, C_RED = {75, 51, 229}, C_BAND = {32, 18, 22}, C_FOOT = {222, 212, 214}, C_FOOT_DK = {44, 22, 28};
 #define TAN22 0.4040f                                      /* the diagonal: 22 degrees from the vertical */
+#ifdef WT_IOS
+/* [witchtime] iOS: the letters the embedded fonts have not (Korean) from the system's Apple SD Gothic Neo */
+static stbtt_fontinfo g_f_kr;
+static int g_f_kr_ok;
+static void font_kr_load(void) {
+    static const char *const k[] = {"/System/Library/Fonts/Core/AppleSDGothicNeo.ttc", "/System/Library/Fonts/CoreAddition/AppleSDGothicNeo.ttc", "/System/Library/Fonts/Core/PingFang.ttc"};
+    for (int i = 0; i < 3 && !g_f_kr_ok; i++) {
+        FILE *f = fopen(k[i], "rb");
+        if (!f) continue;
+        fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+        unsigned char *b = n > 0 ? malloc((size_t)n) : NULL;
+        if (b && fread(b, 1, (size_t)n, f) == (size_t)n && stbtt_InitFont(&g_f_kr, b, stbtt_GetFontOffsetForIndex(b, 0))) { g_f_kr_ok = 1; printf("pcmenu: Korean letters from %s\n", k[i]); }
+        else free(b);
+        fclose(f);
+    }
+}
+static const stbtt_fontinfo *font_for(const stbtt_fontinfo *f, int c) { return c >= 0x80 && g_f_kr_ok && !stbtt_FindGlyphIndex(f, c) ? &g_f_kr : f; }
+#else
+#define font_for(f, c) (f)
+#endif
 static int fonts_init(void) {
+#ifdef WT_IOS
+    if (!g_f_kr_ok) font_kr_load();
+#endif
     return stbtt_InitFont(&g_f_head, k_font_head, stbtt_GetFontOffsetForIndex(k_font_head, 0)) &&
            stbtt_InitFont(&g_f_ui, k_font_ui, stbtt_GetFontOffsetForIndex(k_font_ui, 0)) &&
            stbtt_InitFont(&g_f_uib, k_font_uib, stbtt_GetFontOffsetForIndex(k_font_uib, 0));
@@ -673,7 +696,12 @@ static int utf8(const char **s) {
 static float text_w(const stbtt_fontinfo *f, const char *s, float px, float track) {
     float sc = stbtt_ScaleForPixelHeight(f, px), w = 0;
     int prev = 0, adv, lsb;
-    while (*s) { int c = utf8(&s); if (prev) w += sc * stbtt_GetCodepointKernAdvance(f, prev, c); stbtt_GetCodepointHMetrics(f, c, &adv, &lsb); w += adv * sc + track; prev = c; }
+    while (*s) {
+        int c = utf8(&s);
+        const stbtt_fontinfo *g = font_for(f, c);
+        if (g != f) { stbtt_GetCodepointHMetrics(g, c, &adv, &lsb); w += adv * stbtt_ScaleForPixelHeight(g, px) + track; prev = 0; continue; }
+        if (prev) w += sc * stbtt_GetCodepointKernAdvance(f, prev, c); stbtt_GetCodepointHMetrics(f, c, &adv, &lsb); w += adv * sc + track; prev = c;
+    }
     return w - (prev ? track : 0);
 }
 static float text_a(const stbtt_fontinfo *f, float x, int base, const char *s, float px, Rgb col, float track, float alpha) {      /* returns the pen's end */
@@ -682,17 +710,19 @@ static float text_a(const stbtt_fontinfo *f, float x, int base, const char *s, f
     int prev = 0, adv, lsb;
     while (*s) {
         int c = utf8(&s), x0, y0, x1, y1;
-        if (prev) x += sc * stbtt_GetCodepointKernAdvance(f, prev, c);
+        const stbtt_fontinfo *g = font_for(f, c);
+        float gs = g == f ? sc : stbtt_ScaleForPixelHeight(g, px);
+        if (prev && g == f) x += sc * stbtt_GetCodepointKernAdvance(f, prev, c);
         float fx = x - floorf(x);
-        stbtt_GetCodepointBitmapBoxSubpixel(f, c, sc, sc, fx, 0, &x0, &y0, &x1, &y1);
+        stbtt_GetCodepointBitmapBoxSubpixel(g, c, gs, gs, fx, 0, &x0, &y0, &x1, &y1);
         int w = x1 - x0, h = y1 - y0;
         if (w > 0 && h > 0 && w <= 256 && h <= 256) {
-            stbtt_MakeCodepointBitmapSubpixel(f, buf, w, h, w, sc, sc, fx, 0, c);
+            stbtt_MakeCodepointBitmapSubpixel(g, buf, w, h, w, gs, gs, fx, 0, c);
             for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) if (buf[j * w + i]) put((int)floorf(x) + x0 + i, base + y0 + j, col, buf[j * w + i] / 255.0f * alpha);
         }
-        stbtt_GetCodepointHMetrics(f, c, &adv, &lsb);
-        x += adv * sc + track;
-        prev = c;
+        stbtt_GetCodepointHMetrics(g, c, &adv, &lsb);
+        x += adv * gs + track;
+        prev = g == f ? c : 0;
     }
     return x;
 }
@@ -1046,7 +1076,17 @@ static void draw_hint(int W, int H) {
 /* The first-start screen (nvn_vk_draw.c prep_first_hold): the game is held at its first frame while every shader is
  * prepared; the render thread sets the numbers here about ten times a second and copies the panel over the frame. The
  * ground, the wheel and the words are drawn once a size (g_bg) and the numbers over a copy of it. */
-static struct { int on, pct, eta, reading; long long done, total; char info[96]; } g_prep;
+static struct { int on, pct, eta, reading, pct10, phase; long long done, total; char info[160]; } g_prep;
+#ifdef WT_IOS
+#define IOSK(en, ko) (ko)
+#else
+#define IOSK(en, ko) (en)
+#endif
+static void num_commas(char *o, size_t n, long long v) {      /* 38290 -> 38,290 */
+    char d[32]; int L = snprintf(d, sizeof d, "%lld", v < 0 ? 0 : v), k = 0;
+    for (int i = 0; i < L && k + 2 < (int)n; i++) { o[k++] = d[i]; if ((L - i - 1) % 3 == 0 && i < L - 1) o[k++] = ','; }
+    o[k] = 0;
+}
 static uint8_t *g_bg; static int g_bg_w, g_bg_h;
 static void draw_prep(int W, int H) {
     float s = scale_of(W, H);
@@ -1074,11 +1114,11 @@ static void draw_prep(int W, int H) {
         int pb = (int)(30 * s + 44 * s * 0.66f);
         x = text(&g_f_ui, x, pb, "WITCH TIME", px, C_LILAC, 3 * s) + 12 * s;
         { float r = 4 * s, cx = x + r, cy = pb - px * 0.33f; for (int j = (int)(cy - r - 1); j <= (int)(cy + r + 1); j++) for (int i = (int)(cx - r - 1); i <= (int)(cx + r + 1); i++) { float d = fabsf(i + 0.5f - cx) + fabsf(j + 0.5f - cy), a = r - d + 0.5f, b = d - (r - 1.2f * s) + 0.5f; a = a < b ? a : b; put(i, j, C_LILAC, a > 1 ? 1 : a); } x += 2 * r + 12 * s; }
-        text(&g_f_uib, x, pb, "FIRST START", 22 * s, C_WHITE, 3 * s);
+        text(&g_f_uib, x, pb, IOSK("FIRST START", "첫 실행"), 22 * s, C_WHITE, 3 * s);
         float ttl = 54 * s;
-        text(&g_f_head, 72 * s, (int)(150 * s + ttl * 0.78f), "Preparing shaders", ttl, C_WHITE, 0);
+        text(&g_f_head, 72 * s, (int)(150 * s + ttl * 0.78f), IOSK("Preparing shaders", "셰이더 준비 중"), ttl, C_WHITE, 0);
         hgrad_a((int)(72 * s), (int)(150 * s + ttl * 1.05f), (int)(260 * s), 1, C_LAV, C_LAV, 1, 0.1f);
-        text(&g_f_ui, 72 * s, (int)(572 * s + 14 * s), "FIRST START ONLY  \xC2\xB7  CLOSING THE WINDOW KEEPS WHAT IS DONE", 14 * s, C_LILAC, 2 * s);
+        text(&g_f_ui, 72 * s, (int)(572 * s + 14 * s), IOSK("FIRST START ONLY  \xC2\xB7  CLOSING THE WINDOW KEEPS WHAT IS DONE", "처음 한 번만  \xC2\xB7  잠그거나 다른 앱으로 가도 계속되고, 꺼져도 한 곳부터 이어서 해요"), 14 * s, C_LILAC, 2 * s);
         for (int j = 0; j < (int)(74 * s); j++) rect(0, (int)(H - 74 * s) + j, W, 1, mix(C_FOOT_DK, C_INDIGO0, j / (74 * s)), 0.94f);
         text(&g_f_ui, 60 * s, (int)(H - 30 * s), g_prep.info, 15 * s, C_LILAC, 1 * s);
         g_bg = malloc((size_t)W * H * 4); g_bg_w = W; g_bg_h = H;
@@ -1087,16 +1127,35 @@ static void draw_prep(int W, int H) {
     } else memcpy(g_px, g_bg, (size_t)W * H * 4);
     if (!g_gpu) { wheel_turn(&g_wheel_dark, 760 * s, 330 * s, 300 * s, 0.75f, NOCLIP, anim_t()); layer_over(&g_hubs); wheel_hands(760 * s, 330 * s, 300 * s, 0.65f, NOCLIP); }      /* else the renderer draws them over the numbers */
     /* the numbers */
-    char t[64];
+    char t[128];
     float big = 84 * s, x = 72 * s;
     int pb = (int)(430 * s + big * 0.78f);
+#ifdef WT_IOS
+    snprintf(t, sizeof t, "%d.%d", g_prep.pct10 / 10, g_prep.pct10 % 10);
+#else
     snprintf(t, sizeof t, "%d", g_prep.pct);
+#endif
     x = text(&g_f_head, x, pb, t, big, C_WHITE, 0);
     x = text(&g_f_head, x + 2 * s, pb, "%", 36 * s, C_LILAC, 0) + 18 * s;
+#ifdef WT_IOS
+    {   char a[32], b[32];
+        num_commas(a, sizeof a, g_prep.done); num_commas(b, sizeof b, g_prep.total);
+        if (g_prep.phase == 1) snprintf(t, sizeof t, "1/2단계 셰이더 변환  \xC2\xB7  %s / %s", a, b);
+        else snprintf(t, sizeof t, "2/2단계 Metal 컴파일  \xC2\xB7  %s / %s", a, b);
+    }
+#else
     if (g_prep.reading) snprintf(t, sizeof t, "reading the game data");
     else snprintf(t, sizeof t, "%lld of about %lld stages", g_prep.done, g_prep.total);
+#endif
     text(&g_f_ui, x, pb - (int)(24 * s), t, 18 * s, C_LILAC, 1 * s);
+#ifdef WT_IOS
+    if (g_prep.eta >= 3600) snprintf(t, sizeof t, "약 %d시간 %d분 남음", g_prep.eta / 3600, g_prep.eta % 3600 / 60);
+    else if (g_prep.eta >= 60) snprintf(t, sizeof t, "약 %d분 남음", (g_prep.eta + 30) / 60);
+    else if (g_prep.eta >= 0) snprintf(t, sizeof t, "곧 끝나요");
+    else snprintf(t, sizeof t, "남은 시간 계산 중");
+#else
     if (g_prep.eta >= 0) snprintf(t, sizeof t, "about %d:%02d left", g_prep.eta / 60, g_prep.eta % 60); else snprintf(t, sizeof t, "working out the time left");
+#endif
     text(&g_f_ui, x, pb, t, 18 * s, C_LILAC, 1 * s);
     para(72 * s, 548 * s, 560 * s, 10 * s, C_LILAC, C_LILAC, C_LILAC, 0.5f, 0.18f, 0.18f);
     float f = g_prep.pct / 100.0f;
@@ -1110,7 +1169,13 @@ void pcmenu_prep_show(int pct, long long done, long long total, int eta, int rea
 #ifdef WT_IOS
     {   /* [witchtime] iOS: the whole first start as one number (the same as the line over the screen and iOS's progress) */
         double f; int e; long long d, t;
-        if (nvn_vk_prep_overall(&f, &e, &d, &t)) { pct = (int)(f * 100.0); eta = e; }
+        int ph = nvn_vk_prep_overall(&f, &e, &d, &t);
+        if (ph) {
+            pct = (int)(f * 100.0); eta = e; done = d; total = t;
+            info = ph == 1 ? "1단계: 게임의 셰이더를 변환해요 (1분 안쪽)" : "2단계: Metal이 모든 셰이더를 한 번씩 컴파일해요 · 끝나면 게임 중 끊김이 거의 없어요";
+            if (g_prep.pct10 != (int)(f * 1000.0) || g_prep.phase != ph) g_ver++;
+            g_prep.pct10 = (int)(f * 1000.0); g_prep.phase = ph;
+        }
     }
 #endif
     AcquireSRWLockExclusive(&g_lock);

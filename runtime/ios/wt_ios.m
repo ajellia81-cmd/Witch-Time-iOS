@@ -256,12 +256,15 @@ static void touch_release_all(void) {
 static void touch_update_shown(void) {
     g_touch_mode = touch_mode();
     int show = g_touch_mode == 1 || (g_touch_mode == 0 && real_pad_count() == 0);
+    long long pa, pb;
+    int prep = nvn_vk_prep_progress(&pa, &pb) != 0;   /* the first start's shader screen: nothing to press there */
+    if (prep) show = 0;
     if (show == g_touch_shown) return;
     g_touch_shown = show;
     if (!show) { touch_release_all(); vpad_detach(); }
     g_touch_view.hidden = !show;
     [g_touch_view setNeedsDisplay];
-    printf("ios: touch controls %s\n", show ? "shown" : "hidden (a controller is connected)");
+    printf("ios: touch controls %s\n", show ? "shown" : prep ? "hidden (the first start's shaders)" : "hidden (a controller is connected)");
 }
 
 /* the view: points, the safe area's insets taken off the sides */
@@ -493,7 +496,8 @@ static void bg_task_tick(void) {
     double of = 0; int eta = -1; long long od = 0, ot = 0;
     if (ph) nvn_vk_prep_overall(&of, &eta, &od, &ot);
     NSString *left = eta < 0 ? @"남은 시간 계산 중" : eta >= 3600 ? [NSString stringWithFormat:@"약 %d시간 %d분 남음", eta / 3600, eta % 3600 / 60] : eta >= 60 ? [NSString stringWithFormat:@"약 %d분 남음", (eta + 30) / 60] : @"곧 끝나요";
-    if (ph && g_prep_label) {                           /* the line over the game's screen */
+    if (g_win) touch_update_shown();                  /* hidden over the first start's screen, back after it */
+    if (0 && ph && g_prep_label) {                      /* (the game's own first-start screen says it all now: no line over it) */
         NSNumberFormatter *nf = [NSNumberFormatter new]; nf.numberStyle = NSNumberFormatterDecimalStyle;
         g_prep_label.numberOfLines = 2;
         g_prep_label.text = [NSString stringWithFormat:@"셰이더 준비 %.1f%% · %@\n%@ %@ / %@ · 잠그거나 다른 앱으로 가도 계속돼요",
