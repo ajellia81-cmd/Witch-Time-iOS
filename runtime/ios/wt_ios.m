@@ -28,6 +28,8 @@
  */
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <BackgroundTasks/BackgroundTasks.h>
+#include <objc/message.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <mach/mach.h>
@@ -369,6 +371,57 @@ static void prep_label_tick(void) {
     g_prep_label.hidden = NO;
 }
 
+/* ---------------------------------------------------------------- the first start's work in the background (iOS 26)
+ * While the game is held for its shaders (nvn_vk_draw.c: the preparation, then Metal's compile, an hour or more), a
+ * continued processing task (BGContinuedProcessingTaskRequest, iOS 26) is asked for, so the work goes on when the app
+ * leaves the screen or the phone is locked; iOS shows its progress itself. Looked up by name (the build's SDK may be
+ * older); refused (an older iOS, LiveContainer not passing it on), the work goes on only in the foreground as before,
+ * and the log says so. The task's identifier: <bundle id>.shaders (Info.plist BGTaskSchedulerPermittedIdentifiers). */
+int nvn_vk_prep_progress(long long *done, long long *total);      /* nvn_vk_draw.c */
+static id g_bg_task;                                   /* the BGContinuedProcessingTask iOS gave us */
+static int g_bg_state;                                 /* 0 not asked, 1 asked, 2 refused or unavailable, 3 finished */
+static void bg_task_tick(void) {
+    long long d = 0, t = 0;
+    int ph = nvn_vk_prep_progress(&d, &t);
+    if (ph && g_bg_state == 0 && !g_hold) {
+        g_bg_state = 2;
+        Class req_c = NSClassFromString(@"BGContinuedProcessingTaskRequest");
+        if (!req_c) { printf("ios: background task: this iOS has no continued processing tasks (iOS 26): the shaders are made in the foreground only\n"); return; }
+        NSString *ident = [NSBundle.mainBundle.bundleIdentifier ?: @"io.github.ajellia81cmd.witchtime" stringByAppendingString:@".shaders"];
+        BOOL ok = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:ident usingQueue:nil launchHandler:^(BGTask *task) {
+            g_bg_task = task;
+            task.expirationHandler = ^{ printf("ios: background task: iOS ended it (the work goes on when the app is back)\n"); fflush(stdout); };
+            printf("ios: background task: running (the shaders go on in the background, iOS shows the progress)\n");
+            fflush(stdout);
+        }];
+        id req = ((id (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)([req_c alloc], NSSelectorFromString(@"initWithIdentifier:title:subtitle:"),
+                                                                                    ident, @"베요네타 3 셰이더 준비", @"처음 한 번만 해요");
+        NSError *err = nil;
+        if (ok && req && [BGTaskScheduler.sharedScheduler submitTaskRequest:req error:&err]) { g_bg_state = 1; printf("ios: background task: asked for (%s)\n", ident.UTF8String); }
+        else printf("ios: background task: refused (%s%s): the shaders are made in the foreground only\n", ok ? "" : "registration refused; ", err ? err.localizedDescription.UTF8String : "no error");
+        fflush(stdout);
+    }
+    if (g_bg_task) {
+        NSProgress *pr = [g_bg_task valueForKey:@"progress"];
+        if (ph && t > 0) { pr.totalUnitCount = t + (ph == 1 ? 18000 : 0); pr.completedUnitCount = d; }
+        if (!ph && g_bg_state == 1) {
+            g_bg_state = 3;
+            [(BGTask *)g_bg_task setTaskCompletedWithSuccess:YES];
+            g_bg_task = nil;
+            printf("ios: background task: finished\n");
+            fflush(stdout);
+        }
+    }
+}
+static void bg_task_start(void) {                      /* a timer of its own: the program's first thread may wait in the hold */
+    static dispatch_source_t tm;
+    if (tm) return;
+    tm = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(tm, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 4);
+    dispatch_source_set_event_handler(tm, ^{ bg_task_tick(); });
+    dispatch_resume(tm);
+}
+
 /* ---------------------------------------------------------------- the runtime's calls (display.c) */
 void ios_window_made(SDL_Window *w) {                    /* the program's first thread, the window made */
     static int done;
@@ -389,6 +442,7 @@ void ios_window_made(SDL_Window *w) {                    /* the program's first 
     }
     touch_update_shown();
     ask_rate();
+    bg_task_start();
 }
 int ios_event(const SDL_Event *e) {                      /* every window event first; 1 = taken here */
     switch (e->type) {

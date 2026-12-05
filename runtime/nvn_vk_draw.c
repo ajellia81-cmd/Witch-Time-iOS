@@ -6703,6 +6703,16 @@ static void present_progress(float frac) { if (!g_ovl.bar_arg) return; g_ovl.fra
  * loading screen or draw (a link is 0.011 ms on NVIDIA, up to 3.9 ms on Intel). */
 extern volatile LONG g_display_close;              /* display.c */
 #ifdef WT_IOS
+/* [witchtime] iOS: the first-start hold's phase and numbers, for the host's background task (wt_ios.m: iOS 26's continued
+ * processing task, so the work can go on when the app leaves the screen): 1 = the preparation, 2 = Metal's compile */
+static volatile int g_ios_prep_phase;
+int nvn_vk_prep_progress(long long *done, long long *total) {
+    int ph = g_ios_prep_phase;
+    if (ph == 1) { *done = (long long)g_pq_done; *total = (long long)(g_pq_queued + (LONG64)(g_prep_nfiles - g_prep_read) * 90); }
+    else if (ph == 2) { *done = (long long)(g_warm_n + g_warm_skip + g_warm_fail); *total = (long long)g_warm_total; }
+    else { *done = *total = 0; }
+    return ph;
+}
 static void ios_warm_hold(void) {
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     /* [witchtime] iOS: the game stays held until Metal has compiled every fragment stage too (warm_main, one at a time,
@@ -6711,6 +6721,7 @@ static void ios_warm_hold(void) {
     if (g_warm_thread) {
         LONG64 w0 = tk(), wlog = w0;
         g_ovl.screen = 1;
+        g_ios_prep_phase = 2;
         printf("nvn_vk_warm: the game is held until Metal has compiled every fragment stage (iOS: once, before the game)\n");
         fflush(stdout);
         while (WaitForSingleObject(g_warm_thread, 0) == WAIT_TIMEOUT && !g_display_close && !g_m4_quit) {
@@ -6725,6 +6736,7 @@ static void ios_warm_hold(void) {
             Sleep(200);
         }
         g_ovl.screen = 0;
+        g_ios_prep_phase = 0;
         pcmenu_prep_hide();
         printf("nvn_vk_warm: the hold ends after %.0f s\n", (double)(tk() - w0) / (double)fq.QuadPart);
     }
@@ -6748,6 +6760,9 @@ static void prep_first_hold(LONG64 frame) {
     g_ovl.screen = 1;
     char info[96];
     snprintf(info, sizeof info, "Vulkan  \xC2\xB7  %s  \xC2\xB7  %s", V.props.deviceName, D.drv.driverName);
+#ifdef WT_IOS
+    g_ios_prep_phase = 1;
+#endif
     for (;;) {
         int st = g_prep_state;
         if (st == 2 || st == 3) break;
@@ -6769,6 +6784,9 @@ static void prep_first_hold(LONG64 frame) {
     }
     g_prep_urgent = 0;
     g_ovl.screen = 0;
+#ifdef WT_IOS
+    g_ios_prep_phase = 0;
+#endif
     pcmenu_prep_hide();
     double el = (double)(tk() - t0) / (double)fq.QuadPart;
     if (stopped) printf("nvn_vk_prep: FIRST-RUN PREPARATION STOPPED after %.1f s (the window was closed): the pipeline cache is saved on the exit path, no marker: the next start goes on from the stage records and the cache\n", el);

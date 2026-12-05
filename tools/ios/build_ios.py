@@ -58,7 +58,7 @@ PINS = {
 }
 FRAMEWORKS = ['Metal', 'QuartzCore', 'IOSurface', 'UIKit', 'Foundation', 'CoreGraphics', 'GameController', 'CoreHaptics',
               'AVFoundation', 'CoreMedia', 'CoreVideo', 'CoreMotion', 'AudioToolbox', 'CoreAudio', 'UniformTypeIdentifiers',
-              'IOKit', 'CoreBluetooth', 'Security', 'VideoToolbox', 'CoreFoundation']
+              'IOKit', 'CoreBluetooth', 'Security', 'VideoToolbox', 'CoreFoundation', 'BackgroundTasks']
 # game_shim.c (inside game_shim_eh.c) forwards these to the host through pointers, for a game library that cannot see
 # the host; in one program the host's own are the ones, so the forwarders get other names
 GAME_SHIM_RENAMES = ['call_indirect', 'host_import', 'guest_trap', 'guest_unimpl', 'guest_svc', 'stx_diag', 'nro_catch_call']
@@ -401,6 +401,7 @@ def step_app(repo, host_objs, check):
     log('linked %s: %.0f MB in %.0f s' % (exe, os.path.getsize(exe) / 2 ** 20, time.time() - t0))
     with open(os.path.join(REPO, 'packaging', 'ios', 'Info.plist'), 'rb') as f:
         info = plistlib.load(f)
+    info['BGTaskSchedulerPermittedIdentifiers'] = [BUNDLE_ID + '.shaders']      # wt_ios.m: the first start's shaders in the background (iOS 26)
     info.update({'CFBundleIdentifier': BUNDLE_ID, 'CFBundleExecutable': APP, 'CFBundleShortVersionString': VERSION,
                  'CFBundleVersion': VERSION, 'MinimumOSVersion': IOS_MIN})
     with open(os.path.join(app, 'Info.plist'), 'wb') as f:
