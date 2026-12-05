@@ -1270,7 +1270,7 @@ whole:;
     gi.pDepthStencilState = &ds; gi.pColorBlendState = &cb; gi.pDynamicState = &dy; gi.layout = p->layout;
     if (!D.has_vids) gi.pVertexInputState = &vi;
     static volatile LONG nfail;
-    VkResult r = fail_test("WT_VK_FAILPIPE", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &p->p);
+    VkResult r = fail_test("WT_VK_FAILPIPE", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : vkCreateGraphicsPipelines(V.device, p->warm ? VK_NULL_HANDLE : g_pcache, 1, &gi, NULL, &p->p);      /* [witchtime] warm_main: Metal's own cache keeps the compile; MoltenVK's pipeline cache would hold every one in memory (SMO-iOS: 1.5 -> 3.4 GB) */
     if (p->warm) {                                 /* [witchtime] warm_main: made for the driver's cache of compiled stages only */
         if (r == VK_SUCCESS) vkDestroyPipeline(V.device, p->p, NULL); else g_warm_fail++;
         vkDestroyPipelineLayout(V.device, p->layout, NULL);
@@ -1496,6 +1496,12 @@ static DWORD WINAPI warm_main(void *arg) {
         FindClose(h);
     }
     qsort(vh, (size_t)n, sizeof *vh, warm_cmp);    /* the same order in every run: one that was cut short finds its first part in Metal's cache */
+    {   /* [witchtime] (SMO-iOS) only the records this build can read: those of earlier builds are not failures to count */
+        int kept = 0, gone = 0; StageRec r0;
+        for (int i = 0; i < n; i++) { if (stage_rec_read(1, vh[i], &r0)) vh[kept++] = vh[i]; else gone++; }
+        if (gone) printf("nvn_vk_warm: %d fragment stage records of earlier builds left out (not readable by this one)\n", gone);
+        n = kept;
+    }
     g_warm_total = (LONG64)WARM_NPASS * n;
     printf("nvn_vk_warm: %d fragment stages of the cache are compiled by Metal now, each for the %d passes most used, one at a time, while the game runs (a first use of one not yet done holds its frame as before)\n", n, WARM_NPASS);
     for (LONG64 i = 0; i < g_warm_total && !g_m4_quit; i++) {      /* every stage for the first pass, then every stage for the second ... */

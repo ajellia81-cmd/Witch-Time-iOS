@@ -502,7 +502,7 @@ static void bg_task_tick(void) {
     if (g_bg_task) {
         NSProgress *pr = [g_bg_task valueForKey:@"progress"];
         if (ph) {                                      /* one steady number: iOS's own progress (lock screen, Dynamic Island) */
-            pr.totalUnitCount = 1000; pr.completedUnitCount = (int64_t)(of * 1000.0);
+            pr.totalUnitCount = 1000000; pr.completedUnitCount = (int64_t)(of * 1000000.0);      /* fine steps: iOS ends a task whose progress stands still (SMO-iOS) */
             SEL ut = NSSelectorFromString(@"updateTitle:subtitle:");
             static int last_pm = -1;
             int pm = (int)(of * 1000.0);
