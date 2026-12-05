@@ -6713,6 +6713,9 @@ int nvn_vk_prep_progress(long long *done, long long *total) {
     else { *done = *total = 0; }
     return ph;
 }
+/* [witchtime] iOS: Metal's compile is over (the game's hold ends at the render thread's next frame, which in the background
+ * does not come: the background task is finished now, not when the app is back) */
+int nvn_vk_warm_over(void) { return g_warm_left >= 0; }
 /* [witchtime] iOS: one number for the whole first start, shown the same on the game's screen, the line over it and iOS's
  * own progress (the lock screen, the Dynamic Island): the preparation is about 2 % of the time (17 s), Metal's compile the
  * rest (an hour). eta: seconds left, -1 not known yet. Returns the phase (0 none). */
@@ -6732,6 +6735,7 @@ int nvn_vk_prep_overall(double *frac, int *eta, long long *done, long long *tota
         if (f > 0.003 && el > 20) *eta = (int)(el * (1.0 - f) / f);
     } else *frac = 0;
     if (*frac > 0.999) *frac = 0.999;
+    if (ph == 2 && g_warm_left >= 0) { *frac = 1.0; *eta = 0; }
     *done = d; *total = t;
     return ph;
 }

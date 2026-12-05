@@ -428,6 +428,7 @@ static void prep_label_tick(void) {
  * and the log says so. The task's identifier: <bundle id>.shaders (Info.plist BGTaskSchedulerPermittedIdentifiers). */
 int nvn_vk_prep_progress(long long *done, long long *total);      /* nvn_vk_draw.c */
 int nvn_vk_prep_overall(double *frac, int *eta, long long *done, long long *total);      /* nvn_vk_draw.c */
+int nvn_vk_warm_over(void);
 static id g_bg_task;                                   /* the BGContinuedProcessingTask iOS gave us */
 static int g_bg_state;                                 /* 0 not asked, 1 asked, 2 refused or unavailable, 3 finished */
 /* The fallback (as SMO-iOS): a silent sound keeps the app running with the screen locked or in the background while the
@@ -460,9 +461,10 @@ static void keepalive(int on) {
 static void bg_task_tick(void) {
     long long d = 0, t = 0;
     int ph = nvn_vk_prep_progress(&d, &t);
-    if (ph && !g_keep_engine && !g_hold) keepalive(1);
-    if (!ph && g_keep_engine) keepalive(0);
-    if (ph && g_bg_state == 0 && !g_hold) {
+    int over = nvn_vk_warm_over();
+    if (ph && !over && !g_keep_engine && !g_hold) keepalive(1);
+    if ((!ph || nvn_vk_warm_over()) && g_keep_engine) keepalive(0);      /* the compile is over: nothing to keep running for */
+    if (ph && !over && g_bg_state == 0 && !g_hold) {
         g_bg_state = 2;
         Class req_c = NSClassFromString(@"BGContinuedProcessingTaskRequest");
         if (!req_c) { printf("ios: background task: this iOS has no continued processing tasks (iOS 26): the shaders are made in the foreground only\n"); return; }
@@ -521,8 +523,12 @@ static void bg_task_tick(void) {
                 ((void (*)(id, SEL, NSString *, NSString *))objc_msgSend)(g_bg_task, ut, @"베요네타 3 셰이더 준비", [NSString stringWithFormat:@"%.1f%% · %@", of * 100.0, left]);
             }
         }
-        if (!ph && g_bg_state == 1) {
+        if ((!ph || nvn_vk_warm_over()) && g_bg_state == 1) {
             g_bg_state = 3;
+            NSProgress *pr2 = [g_bg_task valueForKey:@"progress"];
+            pr2.totalUnitCount = 1000000; pr2.completedUnitCount = 1000000;      /* full, then done: iOS shows it finished, not failed */
+            SEL ut2 = NSSelectorFromString(@"updateTitle:subtitle:");
+            if ([g_bg_task respondsToSelector:ut2]) ((void (*)(id, SEL, NSString *, NSString *))objc_msgSend)(g_bg_task, ut2, @"베요네타 3 셰이더 준비", @"완료! 앱으로 돌아가면 게임이 시작돼요");
             [(BGTask *)g_bg_task setTaskCompletedWithSuccess:YES];
             g_bg_task = nil;
             printf("ios: background task: finished\n");
