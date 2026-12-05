@@ -230,7 +230,11 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
     VkShaderModule mod = NULL;
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
     FILE *fp = fopen(path, "rb");
-    if (!fp) return NULL;
+    if (!fp) {                                     /* [witchtime] (as SMO-iOS eddd6cb) moved aside by spv_clean while a stage of this run names it: taken back */
+        char old[160]; snprintf(old, sizeof old, "%s/spv_old/%016llx.spv", vkc_dir(), (unsigned long long)h);
+        if (rename(old, path) == 0) fp = fopen(path, "rb");
+        if (!fp) return NULL;
+    }
     if (g_offline) { fclose(fp); return (VkShaderModule)(uintptr_t)1; }      /* --prepare-shaders: no device; the file being there is all that is asked */
     fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
     uint32_t *words = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
@@ -1515,6 +1519,41 @@ static VStage *warm_vs_for(uint32_t in_attr) {     /* g_ww_lock held: a vertex s
     g_warm_vs[g_warm_nvs++] = vs;
     return vs;
 }
+/* [witchtime] (as SMO-iOS e0cdb1d, 32b9871) the vertex inputs a stage's SPIR-V declares as integers (a bit per location).
+ * Metal converts no integer format into a float input nor a float one into an integer input: MoltenVK refuses such a
+ * pipeline ("Vertex attribute type mismatch"; SMO's 2,411 and then 210 failures), and the game never draws so: no job. */
+static uint32_t spv_int_inputs(uint64_t h) {
+    char path[128]; snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
+    FILE *fp = fopen(path, "rb"); if (!fp) return 0;
+    fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
+    uint32_t *w = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
+    uint32_t mask = 0;
+    if (w && fread(w, 1, (size_t)n, fp) == (size_t)n && w[0] == 0x07230203) {
+        uint32_t nw = (uint32_t)(n / 4), bound = w[3];
+        if (bound < 1u << 22) {
+            int32_t *loc = malloc(bound * 4); uint8_t *kind = calloc(bound, 1); uint32_t *ref = calloc(bound, 4);      /* kind: 1 int, 2 float, 3 vector, 4 pointer (input) */
+            for (uint32_t i = 0; i < bound; i++) loc[i] = -1;
+            for (uint32_t i = 5; i < nw; ) {
+                uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+                if (!len || i + len > nw) break;
+                if (op == 71 && len >= 4 && w[i + 2] == 30 && w[i + 1] < bound) loc[w[i + 1]] = (int32_t)w[i + 3];
+                else if (op == 21 && w[i + 1] < bound) kind[w[i + 1]] = 1;
+                else if (op == 22 && w[i + 1] < bound) kind[w[i + 1]] = 2;
+                else if (op == 23 && w[i + 1] < bound) { kind[w[i + 1]] = 3; ref[w[i + 1]] = w[i + 2]; }
+                else if (op == 32 && w[i + 1] < bound && w[i + 2] == 1) { kind[w[i + 1]] = 4; ref[w[i + 1]] = w[i + 3]; }
+                else if (op == 59 && len >= 4 && w[i + 3] == 1 && w[i + 2] < bound && w[i + 1] < bound) {
+                    uint32_t pt = w[i + 1], v = w[i + 2], ty = kind[pt] == 4 ? ref[pt] : 0;
+                    if (ty < bound && kind[ty] == 3) ty = ref[ty];
+                    if (ty < bound && kind[ty] == 1 && loc[v] >= 0 && loc[v] < 32) mask |= 1u << loc[v];
+                }
+                i += len;
+            }
+            free(loc); free(kind); free(ref);
+        }
+    }
+    free(w); fclose(fp);
+    return mask;
+}
 static VStage *g_warm_fs0;                          /* a fragment stage that reads nothing, for the vertex jobs */
 typedef struct { uint64_t h, id; uint32_t g; uint8_t kind, pad[3]; } WJob;
 static int warm_job(const WJob *j) {               /* 0 done, else why it failed (1 record, 2 SPIR-V, 3 the other stage, 4 pipeline refused) */
@@ -1638,6 +1677,7 @@ static DWORD WINAPI warm_main(void *arg) {
         for (int i = 0; i < nvs; i++) {
             if (!stage_rec_read(0, vsh[i], &r)) continue;
             uint64_t seen[256]; int ns = 0;
+            uint32_t ints = spv_int_inputs(r.spv);
             for (int l = 0; l < g_nwlay; l++) {
                 const VLay *vl = vlay_of(g_wlay[l].lay);
                 if (!vl) continue;
@@ -1647,6 +1687,7 @@ static DWORD WINAPI warm_main(void *arg) {
                     for (uint32_t a = 0; a < vl->na; a++) if (vl->a[a].location == (uint32_t)loc) fmt = (int)vl->a[a].format;
                     if (fmt < 0) { ok = 0; break; }      /* the layout lacks an input this stage reads */
                     int fc = fmt_class(fmt), vc = 0;
+                    if (fc < 1000 && ((fc & 3) != 0) != ((ints >> loc & 1) != 0)) { ok = 0; break; }      /* integer / float mismatch: never drawn so */
                     if (fc < 1000) { int bb = (fc >> 2) & 3, kk = fc & 3; if (bb <= 1 && kk) vc = 1 + bb * 2 + (kk - 1); }
                     sg = warm_hash(&loc, 4, sg); sg = warm_hash(&vc, 4, sg);
                 }
@@ -1706,9 +1747,59 @@ static DWORD WINAPI warm_main(void *arg) {
  * (cache/vk/stage/clean_<magic>.txt), at the start whether or not the warm pass runs: a whole record whose magic is another
  * build's. One being written now (shorter, or this build's magic) is kept. The game translates such a stage again when it
  * needs it and writes its record anew. */
+/* [witchtime] (as SMO-iOS d187736, eddd6cb) the SPIR-V files no stage record names (left by the records of earlier builds)
+ * are moved aside (spv_old/; module_from_spv takes one back if a stage of this run names it) and removed at the next
+ * clean-up; the progress files of the earlier warm pass go too. Once a record format, on a thread of its own. */
+static int spv_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+static DWORD WINAPI spv_clean(void *arg) {
+    (void)arg;
+    char odir[300], pat[320], path[600], to[700];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    int n0 = 0, gone = 0, kept = 0; long long bytes = 0;
+    snprintf(odir, sizeof odir, "%s/spv_old", vkc_dir());
+    snprintf(pat, sizeof pat, "%s/*", odir);
+    if ((h = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) {
+        do { if (fd.cFileName[0] == '.') continue; snprintf(path, sizeof path, "%s/%s", odir, fd.cFileName); if (DeleteFileA(path)) n0++; } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    if (n0) printf("nvn_vk_warm: %d SPIR-V files moved aside by an earlier run removed\n", n0);
+    CreateDirectoryA(odir, NULL);
+    uint64_t *used = NULL; int nu = 0, cu = 0;
+    snprintf(pat, sizeof pat, "%s/stage/*.st", vkc_dir());
+    if ((h = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.cFileName[1] != '_' || fd.cFileName[0] < '0' || fd.cFileName[0] > '9') continue;
+            StageRec r;
+            if (!stage_rec_read(fd.cFileName[0] - '0', strtoull(fd.cFileName + 2, NULL, 16), &r)) continue;
+            if (nu == cu) used = realloc(used, (size_t)(cu = cu ? cu * 2 : 8192) * sizeof *used);
+            used[nu++] = r.spv;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    if (!nu) { free(used); printf("nvn_vk_warm: no stage record read: the SPIR-V files are left alone\n"); return 0; }
+    qsort(used, (size_t)nu, sizeof *used, spv_cmp);
+    snprintf(pat, sizeof pat, "%s/spv/*.spv", vkc_dir());
+    if ((h = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) {
+        do {
+            if (strlen(fd.cFileName) != 20) continue;
+            uint64_t v = strtoull(fd.cFileName, NULL, 16);
+            if (bsearch(&v, used, (size_t)nu, sizeof *used, spv_cmp)) { kept++; continue; }
+            snprintf(path, sizeof path, "%s/spv/%s", vkc_dir(), fd.cFileName); snprintf(to, sizeof to, "%s/%s", odir, fd.cFileName);
+            if (rename(path, to) == 0) { gone++; bytes += (long long)fd.nFileSizeLow; }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    free(used);
+    static const char *const oldf[] = {"warm_done.txt", "warm_failed.txt"};
+    for (int i = 0; i < 2; i++) DeleteFileA(vkc_file(oldf[i]));
+    printf("nvn_vk_warm: %d SPIR-V files no stage record names moved aside (%.1f MB; removed at the next clean-up), %d kept\n", gone, (double)bytes / 1048576.0, kept);
+    fflush(stdout);
+    return 0;
+}
 static void stage_recs_clean(void) {
     char stamp[300];
-    snprintf(stamp, sizeof stamp, "%s/stage/clean_%08x.txt", vkc_dir(), (unsigned)STAGEREC_MAGIC);
+    snprintf(stamp, sizeof stamp, "%s/stage/clean2_%08x.txt", vkc_dir(), (unsigned)STAGEREC_MAGIC);
     if (GetFileAttributesA(stamp) != INVALID_FILE_ATTRIBUTES) return;
     {
         char pat2[300], path2[400];
@@ -1731,6 +1822,7 @@ static void stage_recs_clean(void) {
         }
         if (gone2) printf("nvn_vk_warm: %d stage records of earlier builds removed (%.1f MB)\n", gone2, (double)bytes2 / 1048576.0);
     }
+    {   HANDLE th = CreateThread(NULL, 0, spv_clean, NULL, 0, NULL); if (th) CloseHandle(th); }      /* after the records: what they no longer name */
     FILE *f = fopen(stamp, "wb");
     if (f) { fprintf(f, "records of other formats removed\n"); fclose(f); }
 }

@@ -44,6 +44,7 @@
 #include <pthread.h>
 #import <AVFoundation/AVFoundation.h>
 #include <malloc/malloc.h>
+#include <fts.h>
 
 int wt_host_main(int argc, char **argv);                 /* boot.c */
 void plat_guest_space(char **argv);                       /* plat_posix.c */
@@ -113,6 +114,36 @@ static void observe_app(void) {
 int ios_mem_left_mb(void) { return (int)(os_proc_available_memory() >> 20); }
 int nvn_vk_prep_progress(long long *done, long long *total);
 void nvn_vk_prep_suspects(void);
+/* (as SMO-iOS d6f3edc, b37dd85) Metal's shader cache, how big: folders named like "*metal*" under the host's container
+ * (LiveContainer: Metal writes there) and the app's own Library and tmp; not under Documents */
+static long long metal_bytes(const char *root, int *ndirs) {
+    char *pv[2] = {(char *)root, NULL}; long long n = 0; int depth_in = -1;
+    FTS *ft = fts_open(pv, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
+    if (!ft) return 0;
+    FTSENT *e;
+    while ((e = fts_read(ft))) {
+        if (e->fts_info == FTS_D) {
+            if (e->fts_level == 1 && !strcmp(e->fts_name, "Documents")) { fts_set(ft, e, FTS_SKIP); continue; }
+            if (depth_in < 0 && strcasestr(e->fts_name, "metal")) { depth_in = e->fts_level; (*ndirs)++; }
+        } else if (e->fts_info == FTS_DP) { if (e->fts_level == depth_in) depth_in = -1; }
+        else if (e->fts_info == FTS_F && depth_in >= 0 && e->fts_statp) n += (long long)e->fts_statp->st_blocks * 512;
+    }
+    fts_close(ft);
+    return n;
+}
+static void metal_cache_log(void) {
+    @autoreleasepool {
+        NSString *home = NSHomeDirectory(), *host = home;
+        NSRange r = [home rangeOfString:@"/Documents/Data/Application/"];
+        if (r.location != NSNotFound) host = [home substringToIndex:r.location];
+        int nd = 0;
+        long long nh = metal_bytes(host.UTF8String, &nd), ng = 0;
+        if (![host isEqualToString:home]) ng = metal_bytes([home stringByAppendingPathComponent:@"Library"].UTF8String, &nd) + metal_bytes([home stringByAppendingPathComponent:@"tmp"].UTF8String, &nd);
+        long long d = 0, t = 0; nvn_vk_prep_progress(&d, &t);
+        printf("ios: Metal's shader cache: %.1f MB in %d folders (the host's %.1f MB, the app's own %.1f MB); shaders %lld of %lld\n", (double)(nh + ng) / 1048576.0, nd, (double)nh / 1048576.0, (double)ng / 1048576.0, d, t);
+        fflush(stdout);
+    }
+}
 static void *mem_watch(void *arg) {                     /* a line when the app's memory moved by 150 MB, or every 30 s */
     (void)arg;
     long long last = -1, n = 0;
@@ -128,6 +159,7 @@ static void *mem_watch(void *arg) {                     /* a line when the app's
         long long fp = (long long)(vi.phys_footprint >> 20);
         int ph = nvn_vk_prep_progress(&d, &t);
         if (ph == 1 && (long long)(ms.size_in_use >> 20) >= 1000) nvn_vk_prep_suspects();
+        {   static long long nm; if (ph == 2 && (nm++ % 2400) == 120) metal_cache_log(); }      /* the warm pass: 30 s in, then every 10 minutes */
         if (last < 0 || fp - last >= 150 || last - fp >= 150 || n % 120 == 0) {
             printf("ios: memory: %lld MB (malloc %llu MB, the rest the game's memory, Metal and the code), %d MB left before iOS ends the app; shaders: phase %d, %lld of %lld\n",
                    fp, (unsigned long long)(ms.size_in_use >> 20), ios_mem_left_mb(), ph, d, t);
@@ -467,6 +499,12 @@ static void bg_task_tick(void) {
     long long d = 0, t = 0;
     int ph = nvn_vk_prep_progress(&d, &t);
     int over = nvn_vk_warm_over();
+    {   /* (as SMO-iOS eddd6cb) a first start after an install stayed black there: the app went inactive while the game started
+         * and the notice that it was active again never came. Active in iOS's eyes but held here: it goes on. */
+        static int n_act;
+        if (g_hold && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) { if (++n_act >= 2) { n_act = 0; printf("ios: active, but no notice of it came: the game goes on\n"); fflush(stdout); app_go_on(); } }
+        else n_act = 0;
+    }
     if (ph && !over && !g_keep_engine && !g_hold) keepalive(1);
     if ((!ph || nvn_vk_warm_over()) && g_keep_engine) keepalive(0);      /* the compile is over: nothing to keep running for */
     if (ph && !over && g_bg_state == 0 && !g_hold) {
