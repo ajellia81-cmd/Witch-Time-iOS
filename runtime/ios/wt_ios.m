@@ -48,6 +48,7 @@
 int wt_host_main(int argc, char **argv);                 /* boot.c */
 void plat_guest_space(char **argv);                       /* plat_posix.c */
 void plat_audio_hold(int on);                             /* plat_audio_sdl.c */
+int nvn_vk_prep_progress(long long *done, long long *total);      /* nvn_vk_draw.c */
 void display_ios_key(int scancode, int down);             /* display.c */
 
 static char g_docs[1024], g_exe[1100], g_elf[1100];
@@ -65,7 +66,12 @@ static void app_hold(const char *why) {                   /* main thread */
     if (g_hold) return;
     g_hold = 1;
     printf("ios: the app is %s: the game is held, nothing is drawn, the sound stops\n", why);
-    plat_audio_hold(1);
+    {   long long a, b;                                 /* (as SMO-iOS) the first start's shaders: the game's sound is left
+                                                         * alone (held at its first frame, silent), so that iOS's audio session
+                                                         * stays on for the silent sound that keeps the app running */
+        if (nvn_vk_prep_progress(&a, &b)) printf("ios: the first start's shaders go on; the sound is left on (silent)\n");
+        else plat_audio_hold(1);
+    }
     /* the render thread lets go at its next present (at most a frame away while the game runs); wait for it a little,
      * so no GPU work is left when iOS takes the app off the screen */
     for (int i = 0; i < 50 && !g_parked; i++) usleep(2000);
