@@ -1341,6 +1341,16 @@ static Job *g_pq_head, *g_pq_tail;
 static LONG64 g_pq_queued, g_pq_done, g_pq_running;
 static int rs_pre_idle(void) { return g_jq_queued == g_jq_done && !fight_recent(); }      /* [witchtime] rs_pre_thread */
 static int g_prep_state, g_prep_fight_cap = 0 /* run s10n2: 4 workers at the lowest priority compiling libraries during the fight = 35 frames per second (the render thread in "present": the driver), so the preparation PAUSES near a fight */, g_prep_cap = 8, g_prep_keep = 0;     /* state: 0 not started, 1 running, 2 finished, 3 no container source, 4 done by an earlier run; caps: workers on this queue at a time (in a fight / otherwise: the others stay free, at normal priority, for what the game hands over; run s10n1 had all 16 on it at low priority on a busy PC and the game's own programs waited 101 s); keep: the first n containers are made INTO MEMORY (stage + library stay), the rest into the cache only */
+#ifdef WT_IOS
+int ios_mem_left_mb(void);                         /* wt_ios.m: os_proc_available_memory */
+static volatile LONG g_prep_memwait;               /* times a worker found too little memory to take a preparation job */
+static int ios_prep_cap(void) {
+    int left = ios_mem_left_mb(), cap = g_prep_cap;
+    if (left < 1100) { g_prep_memwait++; return 0; }
+    if (left < 1800) return 1;
+    return cap;
+}
+#endif
 static HANDLE g_prep_thread;
 static LONG64 g_pk_queued, g_pk_done, g_bar_keep_n, g_bar_keep_tk;      /* the jobs of the containers made into memory (prep == 1) */
 static volatile LONG g_prep_urgent;                /* a loading screen waits for them: every worker, normal priority */
@@ -2069,7 +2079,13 @@ static DWORD WINAPI pw_main(void *arg) {
         }
         EnterCriticalSection(&g_sh_lock);
         /* session 10: a preparation job may be taken when nothing else waits; in a fight by at most g_prep_fight_cap workers */
+#ifdef WT_IOS
+        /* [witchtime] iOS: the preparation's workers by the memory left before iOS ends the app (wt_ios.m): the first start's
+         * hold took it from about 4.9 GB to the end within seconds with every worker on it; never more than g_prep_cap */
+#define PQ_OK (g_pq_head && g_pq_running < ios_prep_cap())
+#else
 #define PQ_OK (g_pq_head && g_pq_running < (g_prep_urgent ? 64 : fight_recent() ? g_prep_fight_cap : g_prep_cap))
+#endif
         while (!g_jq_head && !g_bq_head && !PQ_OK && !g_m4_quit) SleepConditionVariableCS(&g_jq_cv, &g_sh_lock, g_pq_head ? 50 : INFINITE);
         Job *j = g_jq_head;
         int bg = 0;

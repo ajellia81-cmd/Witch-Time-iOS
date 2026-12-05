@@ -41,6 +41,8 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <math.h>
+#include <pthread.h>
+#include <malloc/malloc.h>
 
 int wt_host_main(int argc, char **argv);                 /* boot.c */
 void plat_guest_space(char **argv);                       /* plat_posix.c */
@@ -97,6 +99,38 @@ static void observe_app(void) {
                (unsigned long long)(os_proc_available_memory() >> 20));
         fflush(stdout);
     }];
+}
+
+/* ---------------------------------------------------------------- memory, watched */
+int ios_mem_left_mb(void) { return (int)(os_proc_available_memory() >> 20); }
+int nvn_vk_prep_progress(long long *done, long long *total);
+static void *mem_watch(void *arg) {                     /* a line when the app's memory moved by 150 MB, or every 30 s */
+    (void)arg;
+    long long last = -1, n = 0;
+    for (;; n++) {
+        task_vm_info_data_t vi;
+        mach_msg_type_number_t c = TASK_VM_INFO_COUNT;
+        malloc_statistics_t ms;
+        long long d = 0, t = 0;
+        memset(&vi, 0, sizeof vi);
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &c);
+        memset(&ms, 0, sizeof ms);
+        malloc_zone_statistics(NULL, &ms);
+        long long fp = (long long)(vi.phys_footprint >> 20);
+        int ph = nvn_vk_prep_progress(&d, &t);
+        if (last < 0 || fp - last >= 150 || last - fp >= 150 || n % 30 == 0) {
+            printf("ios: memory: %lld MB (malloc %llu MB, the rest the game's memory, Metal and the code), %d MB left before iOS ends the app; shaders: phase %d, %lld of %lld\n",
+                   fp, (unsigned long long)(ms.size_in_use >> 20), ios_mem_left_mb(), ph, d, t);
+            fflush(stdout);
+            last = fp;
+        }
+        sleep(1);
+    }
+    return NULL;
+}
+static void mem_watch_start(void) {
+    pthread_t th;
+    if (pthread_create(&th, NULL, mem_watch, NULL) == 0) pthread_detach(th);
 }
 
 /* ---------------------------------------------------------------- the display's rate: 120 Hz above frame_rate 60, else 60 */
@@ -579,6 +613,7 @@ int main(int argc, char *argv[]) {
      * The screen does not lock meanwhile (idleTimerDisabled); in the background iOS stops the app and the work goes on
      * where it was when it is back. The markers in cache/vk say it is done; an iOS update (Metal's cache emptied) or a
      * new driver makes it again. config/env.txt WT_VK_PREP=0 / WT_VK_WARM=0 turn either off */
+    mem_watch_start();
     setenv("WT_VK_PREP_WORKERS", "2", 0);
     setenv("WT_VK_WORKERS", "3", 0);
     {   CGRect nb = UIScreen.mainScreen.nativeBounds;     /* pixels, portrait */
