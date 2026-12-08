@@ -10,14 +10,15 @@
 //!   lift     main.elf -> build/gen_eh (lifter/)
 //!   compile  build/gen_eh -> build/obj (compile.rs; the longest step)
 //!   link     build/game.so and the runtime (link.rs)
-//!   text     the PC settings rows' texts in the game's own glyphs, mods/witchtime-pc-settings/ (text.rs)
+//!   text     the PC settings rows' texts in the game's own glyphs, mods/witchtime-pc-settings/ (text.rs), and fixes to the
+//!            game's own data, mods/_witchtime-fixes/ (fixes.rs)
 //!   check    skipped: the lifter against Unicorn is a developer's tool (tools/lifter-check)
 
 use crate::compile::{self, which};
 use crate::switch::{self, DumpSource, TitleSet};
 use crate::target::{self, Target};
 use crate::util::{fmt_secs, py_repr, sha256_file};
-use crate::{lifter, link, nso, pchtxt, tables, text};
+use crate::{fixes, lifter, link, nso, pchtxt, tables, text};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -109,6 +110,7 @@ const WINDOWS_LIBS: [(&str, &str, &str); 4] = [
 ];
 
 const USAGE: &str = "usage: wtbuild setup [--dump <folder|.nsp|.xci>] [--update <.nsp|.xci>] [--keys <prod.keys>] [--title-keys <title.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
+                     [--accept-licenses <nvidia,amd,intel>]
                      [--mods <folder>] [--llvm <folder>] [--repo <folder>]
 steps: deps verify convert mods tables lift compile link book text check (tools/wtbuild/README.md, \"Steps\", describes them)";
 
@@ -130,6 +132,7 @@ struct Args {
     status: bool,
     accept_modified: bool,
     move_dump: bool,
+    accept_licenses: Vec<crate::runtimes::Vendor>,
     mods: Option<String>,
     llvm: Option<String>,
     repo: Option<String>,
@@ -147,6 +150,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         status: false,
         accept_modified: false,
         move_dump: false,
+        accept_licenses: Vec::new(),
         mods: None,
         llvm: None,
         repo: None,
@@ -183,6 +187,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--status" => a.status = true,
             "--accept-modified" => a.accept_modified = true,
             "--move-dump" => a.move_dump = true,
+            "--accept-licenses" => {
+                for v in crate::runtimes::parse_list(&val()?)? {
+                    if !a.accept_licenses.contains(&v) {
+                        a.accept_licenses.push(v);
+                    }
+                }
+            }
             "--mods" => a.mods = Some(val()?),
             "--llvm" => a.llvm = Some(val()?),
             "--repo" => a.repo = Some(val()?),
@@ -1569,8 +1580,11 @@ fn step_text(cx: &mut Ctx) -> Result<(), Fail> {
     let root = cx.root().to_path_buf();
     let romfs = cx.targets.join("romfs");
     let mods = root.join("mods");
-    let out = cx.logged("text", |log| text::run(&root, &romfs, None, &mods, &child_env, log))?;
-    say(format!("  {}", out.trim().lines().last().unwrap_or("")));
+    let out = cx.logged("text", |log| {
+        text::run(&root, &romfs, None, &mods, &child_env, log)?;
+        fixes::run(&root, &romfs, None, &mods, &child_env, log)
+    })?;
+    out.lines().filter(|l| !l.is_empty() && !l.starts_with(' ')).for_each(|l| say(format!("  {}", l))); // a summary line per mod
     Ok(())
 }
 
@@ -1707,6 +1721,11 @@ pub fn main(args: &[String]) -> i32 {
             ));
         }
         return 0;
+    }
+    // RecompLauncher's licence ticks (recomplauncher.json): optional, so a failed download is a warning and the build goes on
+    if !cx.a.accept_licenses.is_empty() && crate::runtimes::fetch(Path::new(&repo), &cx.a.accept_licenses, &mut |l| say(l)).is_err() {
+        // (the launcher's BuildRunner::line looks for "runtimes: not downloaded" to warn at the end of Prepare: keep those words)
+        say("runtimes: not downloaded (above), the build goes on; the game runs FSR 3.1 in its place. Prepare again to retry.");
     }
     if (cx.a.dump.is_some() && old_dump.is_some() && cx.dump != old_dump)
         || (cx.a.update.is_some() && cx.update != old_update)

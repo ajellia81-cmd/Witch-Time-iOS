@@ -118,6 +118,10 @@ static struct {
     VkDevice device;
     VkQueue queue;
     VkSurfaceKHR surface;
+#ifdef __ANDROID__
+    void *anw;                                  /* the ANativeWindow the surface was made from (surface_current) */
+    int surface_lost;                           /* an acquire said VK_ERROR_SURFACE_LOST_KHR: made again at the next present */
+#endif
 #ifdef __APPLE__
     char surface_error[256];                    /* macOS: SDL's message from the first thread (vk_surface_on_main) */
 #endif
@@ -125,6 +129,7 @@ static struct {
     VkSurfaceFormatKHR format;
     VkPresentModeKHR mode;
     VkExtent2D extent;
+    uint32_t win_w, win_h;                /* [witchtime] the client size the swapchain was made for; 0 = the surface fixes the extent (swapchain_resized) */
     VkImage images[16];
     uint32_t image_count;
     VkCommandPool pool;
@@ -243,14 +248,27 @@ static void swapchain_destroy(void) {
     vkDestroySwapchainKHR(V.device, V.swapchain, NULL);
     V.swapchain = NULL; V.image_count = 0;
 }
+/* [witchtime] Wayland leaves the extent to the program (currentExtent 0xffffffff) and never answers OUT_OF_DATE or SUBOPTIMAL
+ * when the window changes size, so the client size is compared here. Only for such surfaces: Android, X11 and Windows say so
+ * themselves (and Android's rotation and fold have their own handling, swap_suboptimal and display.c shape_poll). */
+static int swapchain_resized(void) {
+    RECT rc;
+    if (!V.swapchain || !V.win_w || !GetClientRect(V.hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0) return 0;
+    return (uint32_t)rc.right != V.win_w || (uint32_t)rc.bottom != V.win_h;
+}
 /* Returns 0 when there is nothing to present to (a minimised window has a zero-sized surface). */
 static int g_sc_src;                                  /* [witchtime] the swapchain images can be read (TRANSFER_SRC): WT_PCMENU_SHOT */
 static int swapchain_create(void) {
     VkSurfaceCapabilitiesKHR caps;
     VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.gpu, V.surface, &caps);
+#ifdef __ANDROID__
+    if (r == VK_ERROR_SURFACE_LOST_KHR) return 0;        /* the app went to the background: surface_current makes a new one when it is back */
+#endif
     if (r != VK_SUCCESS) vk_fatal("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", r);
     VkExtent2D ext = caps.currentExtent;
-    if (ext.width == 0xffffffffu) { RECT rc; GetClientRect(V.hwnd, &rc); ext.width = (uint32_t)rc.right; ext.height = (uint32_t)rc.bottom; }
+    RECT rc = {0, 0, 0, 0};
+    int free_ext = ext.width == 0xffffffffu, have_rc = free_ext && GetClientRect(V.hwnd, &rc) && rc.right > 0 && rc.bottom > 0;
+    if (free_ext) { ext.width = have_rc ? (uint32_t)rc.right : 0; ext.height = have_rc ? (uint32_t)rc.bottom : 0; }
     if (ext.width < caps.minImageExtent.width) ext.width = caps.minImageExtent.width;
     if (ext.height < caps.minImageExtent.height) ext.height = caps.minImageExtent.height;
     if (caps.maxImageExtent.width && ext.width > caps.maxImageExtent.width) ext.width = caps.maxImageExtent.width;
@@ -279,11 +297,17 @@ static int swapchain_create(void) {
     ci.presentMode = V.mode;
     ci.clipped = VK_TRUE;
     r = vkCreateSwapchainKHR(V.device, &ci, NULL, &V.swapchain);
+#ifdef __ANDROID__
+    if (r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) { V.swapchain = NULL; return 0; }
+#endif
     if (r != VK_SUCCESS) vk_fatal("vkCreateSwapchainKHR", r);
     V.image_count = 16;
     r = vkGetSwapchainImagesKHR(V.device, V.swapchain, &V.image_count, V.images);
     if (r != VK_SUCCESS && r != VK_INCOMPLETE) vk_fatal("vkGetSwapchainImagesKHR", r);
+    if (V.extent.width && (V.extent.width != ext.width || V.extent.height != ext.height))
+        printf("nvn_vk: swapchain resized %ux%u -> %ux%u\n", (unsigned)V.extent.width, (unsigned)V.extent.height, (unsigned)ext.width, (unsigned)ext.height);
     V.extent = ext;
+    V.win_w = have_rc ? (uint32_t)rc.right : 0; V.win_h = have_rc ? (uint32_t)rc.bottom : 0;
     V.hdr = hdr;
     if (hdr) hdr_views(1);
     return 1;
@@ -374,11 +398,17 @@ static void *vk_own_loader(void) {
     return NULL;
 }
 /* SDL's Vulkan library is the system loader, which does not know an instance of the private one */
-static void vk_own_surface(void *hwnd) {
-    struct { int sType; const void *pNext; uint32_t flags; void *window; } si = {1000008000 /* VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR */, NULL, 0, NULL};
+static void *vk_window_now(void) { return SDL_GetPointerProperty(SDL_GetWindowProperties((SDL_Window *)V.hwnd), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL); }
+static VkResult vk_android_surface(void *anw) {
+    struct { int sType; const void *pNext; uint32_t flags; void *window; } si = {1000008000 /* VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR */, NULL, 0, anw};
     VkResult (*create)(VkInstance, const void *, const void *, VkSurfaceKHR *) = (void *)vkGetInstanceProcAddr(V.instance, "vkCreateAndroidSurfaceKHR");
-    si.window = SDL_GetPointerProperty(SDL_GetWindowProperties((SDL_Window *)hwnd), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
-    VkResult r = create && si.window ? create(V.instance, &si, NULL, &V.surface) : VK_ERROR_INITIALIZATION_FAILED;
+    VkResult r = create && anw ? create(V.instance, &si, NULL, &V.surface) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r == VK_SUCCESS) V.anw = anw;
+    return r;
+}
+static void vk_own_surface(void *hwnd) {
+    (void)hwnd;
+    VkResult r = vk_android_surface(vk_window_now());
     if (r != VK_SUCCESS) vk_fatal("vkCreateAndroidSurfaceKHR", r);
 }
 #endif
@@ -484,9 +514,12 @@ int nvn_vk_init(void *hwnd) {
     if (!SDL_RunOnMainThread(vk_surface_on_main, hwnd, true) || !V.surface) { printf("nvn_vk: SDL_Vulkan_CreateSurface: %s\n", V.surface_error); fflush(stdout); ExitProcess(5); }
 #else
 #ifdef __ANDROID__
-    if (own_loader) vk_own_surface(hwnd); else
+    if (own_loader) vk_own_surface(hwnd); else { V.anw = vk_window_now();
 #endif
     if (!SDL_Vulkan_CreateSurface((SDL_Window *)hwnd, V.instance, NULL, &V.surface)) { printf("nvn_vk: SDL_Vulkan_CreateSurface: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
+#ifdef __ANDROID__
+    }
+#endif
 #endif
 
     /* device: discrete > integrated > virtual > other; needs one queue family with graphics + compute that can present to the window */
@@ -624,6 +657,7 @@ static void wait_last_submit(void) {
 static void present_colour(const float rgba[4]) {
     if (!V.alive) return;
     wait_last_submit();
+    if (swapchain_resized()) { swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }
     if (!V.swapchain && !swapchain_create()) { InterlockedIncrement64(&g_vk_skipped); return; }
     uint32_t index = 0;
     VkResult r = vkAcquireNextImageKHR(V.device, V.swapchain, 1000000000ull, V.acquired, NULL, &index);
@@ -757,4 +791,5 @@ int nvn_vk_hdr_on(void) { return V.hdr != 0; }             /* [witchtime] pcmenu
 #include "nvn_vk_fsr.c"                                    /* [witchtime] issue 118: FSR 3.1 as anti-aliasing */
 #include "nvn_vk_dlss.c"                                   /* [witchtime] issue 190: DLSS / DLAA with the player's nvngx_dlss.dll */
 #include "nvn_vk_fsr4.c"                                   /* [witchtime] FSR 4 with the player's amd_fidelityfx_*_vk.dll */
+#include "nvn_vk_xess.c"                                   /* [witchtime] Intel XeSS Super Resolution with the player's libxess.dll */
 #include "nvn_vk_fg.c"                                     /* [witchtime] issue 119: frame generation with the player's DLLs */

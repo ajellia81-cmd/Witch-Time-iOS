@@ -75,7 +75,7 @@ static void fsr4_msg(uint32_t type, const wchar_t *m) { if (A4.msgs++ < 32) prin
 static const char *fsr4_load(void) {
     wchar_t p[MAX_PATH + 48];
     if (A4.lib) return A4.dispatch ? NULL : "amd_fidelityfx_loader_vk.dll has no ffxCreateContext / ffxDestroyContext / ffxQuery / ffxDispatch / ffxConfigure";
-    if (!fsr4_find()) return "no amd_fidelityfx_loader_vk.dll beside witch-time.exe (copy AMD's Vulkan DLLs there from the FSR SDK 2.4.0 or a Vulkan game that has FSR 4, then start again)";
+    if (!fsr4_find()) return "no amd_fidelityfx_loader_vk.dll beside witch-time.exe (Get FSR 4 in the launcher's Upscaling settings, or copy AMD's Vulkan DLLs there from the FSR SDK 2.4.0 or a Vulkan game that has FSR 4, then start again)";
     _snwprintf(p, MAX_PATH + 48, L"%ls\\amd_fidelityfx_loader_vk.dll", A4.dir); p[MAX_PATH + 47] = 0;
     A4.lib = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);      /* (its folder first: the loader takes the effect DLLs from beside itself) */
     if (!A4.lib) { printf("nvn_vk_fsr4: LoadLibrary of amd_fidelityfx_loader_vk.dll: error %lu\n", (unsigned long)GetLastError()); return "amd_fidelityfx_loader_vk.dll did not load"; }
@@ -201,7 +201,7 @@ static int fsr4_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset)
 }
 static void fsr4_present(void) {                   /* fsr_present: replaced contexts whose frames are done; the one in use when FSR 4 was turned off */
     if (A4.ok != 1) return;
-    if (A4.cur && g_rs_mode < 11) fsr4_retire();
+    if (A4.cur && (g_rs_mode < 11 || g_rs_mode > 15)) fsr4_retire();
     for (int i = 0; i < 8; i++) if (A4.old[i] && F.frame - A4.old[i]->frame > 4) { A4.destroy(&A4.old[i]->c, NULL); free(A4.old[i]); A4.old[i] = NULL; }
 }
 static void fsr4_shutdown(void) {                  /* fsr_shutdown: the GPU is idle */

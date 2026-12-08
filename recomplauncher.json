@@ -10,7 +10,8 @@
       "formats": [
         { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys", "title-keys"] },
         { "type": "folder" }
-      ]
+      ],
+      "check": { "ids": ["01004A4010FEA000", "01004A4010FEA800"] }
     },
     {
       "id": "update",
@@ -35,6 +36,35 @@
         "note": "Only if the check says your dump's files were changed, by a mod or a translation.",
         "default": false,
         "args": ["--accept-modified"]
+      },
+      {
+        "id": "dlss_files",
+        "label": "NVIDIA DLSS",
+        "note": "Downloads NVIDIA's DLSS files from NVIDIA's GitHub during the build, so Upscaling can use DLSS on an RTX card. They stay on this PC: never share the game folder with them.",
+        "gpu": "nvidia",
+        "os": ["windows", "linux"],
+        "default": false,
+        "args": ["--accept-licenses", "nvidia"],
+        "license": { "name": "NVIDIA RTX SDKs license", "url": "https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt" }
+      },
+      {
+        "id": "fsr4_files",
+        "label": "AMD FSR 4",
+        "note": "Downloads AMD's FSR 4 files from AMD's GitHub during the build, so Upscaling can use FSR 4 on a Radeon RX 6000 or newer. They stay on this PC: never share the game folder with them.",
+        "gpu": "amd",
+        "os": ["windows"],
+        "default": false,
+        "args": ["--accept-licenses", "amd"],
+        "license": { "name": "AMD FidelityFX SDK license", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md" }
+      },
+      {
+        "id": "xess_files",
+        "label": "Intel XeSS",
+        "note": "Downloads Intel's XeSS file from Intel's GitHub during the build, so Upscaling can use XeSS (best on Intel Arc, slower on other cards). It stays on this PC: never share the game folder with it.",
+        "os": ["windows"],
+        "default": false,
+        "args": ["--accept-licenses", "intel"],
+        "license": { "name": "Intel Simplified Software License", "url": "https://github.com/intel/xess/blob/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/LICENSE.txt" }
       }
     ]
   },
@@ -187,6 +217,15 @@
       "defaults": { "film_grain": "on" }
     },
     {
+      "id": "deband", "label": "Debanding", "group": "Graphics",
+      "help": "Smooths the color bands of dark skies, fog and glows.",
+      "choices": [
+        { "label": "On", "set": { "deband": "on" } },
+        { "label": "Off", "set": { "deband": "off" } }
+      ],
+      "defaults": { "deband": "on" }
+    },
+    {
       "id": "hdr", "label": "HDR", "group": "Graphics",
       "help": "Auto follows the desktop's HDR, and the scene's lights go above white.",
       "choices": [
@@ -254,7 +293,7 @@
     },
     {
       "id": "upscaler", "label": "Upscaling", "group": "Upscaling",
-      "help": "FSR 3 works on any card. DLSS needs an NVIDIA RTX card, FSR 4 your own AMD DLLs.",
+      "help": "FSR 3 works on any card. DLSS (NVIDIA RTX), FSR 4 (AMD, Windows) and XeSS (Windows) need their files: tick them when you prepare the game.",
       "choices": [
         { "label": "Off", "set": { "upscaler": "off" } },
         { "label": "FSR 3 Native AA", "set": { "upscaler": "fsr3" } },
@@ -271,7 +310,12 @@
         { "label": "FSR 4 Quality", "set": { "upscaler": "fsr4_quality" } },
         { "label": "FSR 4 Balanced", "set": { "upscaler": "fsr4_balanced" } },
         { "label": "FSR 4 Performance", "set": { "upscaler": "fsr4_performance" } },
-        { "label": "FSR 4 Ultra Performance", "set": { "upscaler": "fsr4_ultra_performance" } }
+        { "label": "FSR 4 Ultra Performance", "set": { "upscaler": "fsr4_ultra_performance" } },
+        { "label": "XeSS Native AA", "set": { "upscaler": "xess" } },
+        { "label": "XeSS Quality", "set": { "upscaler": "xess_quality" } },
+        { "label": "XeSS Balanced", "set": { "upscaler": "xess_balanced" } },
+        { "label": "XeSS Performance", "set": { "upscaler": "xess_performance" } },
+        { "label": "XeSS Ultra Performance", "set": { "upscaler": "xess_ultra_performance" } }
       ],
       "defaults": { "upscaler": "off" }
     },
@@ -305,6 +349,24 @@
         { "label": "Printed letter", "set": { "general/layout": "labels" } }
       ],
       "defaults": { "general/layout": "auto" }
+    },
+    {
+      "id": "deadzone", "label": "Stick dead zone", "group": "Controls", "in": "controllers",
+      "help": "How far a stick moves before the game sees it, both sticks. Raise it if a stick drifts on its own.",
+      "choices": [
+        { "label": "0 %", "set": { "general/deadzone": "0.00" } },
+        { "label": "5 %", "set": { "general/deadzone": "0.05" } },
+        { "label": "10 %", "set": { "general/deadzone": "0.10" } },
+        { "label": "15 %", "set": { "general/deadzone": "0.15" } },
+        { "label": "20 %", "set": { "general/deadzone": "0.20" } },
+        { "label": "25 %", "set": { "general/deadzone": "0.25" } },
+        { "label": "30 %", "set": { "general/deadzone": "0.30" } },
+        { "label": "35 %", "set": { "general/deadzone": "0.35" } },
+        { "label": "40 %", "set": { "general/deadzone": "0.40" } },
+        { "label": "45 %", "set": { "general/deadzone": "0.45" } },
+        { "label": "50 %", "set": { "general/deadzone": "0.50" } }
+      ],
+      "defaults": { "general/deadzone": "0.10" }
     },
     {
       "id": "mouse_spin", "label": "Mouse spin", "group": "Controls", "in": "controllers",

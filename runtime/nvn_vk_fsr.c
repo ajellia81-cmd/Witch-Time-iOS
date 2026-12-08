@@ -257,10 +257,11 @@ static int fsr_want(void) { rs_scale(); return (g_rs_mode >= 1 || fsr_mvonly()) 
 static const char *fsr_unable(void);
 static int dlss_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void dlss_present(void); static void dlss_shutdown(void);      /* nvn_vk_dlss.c (issue 190) */
 static int fsr4_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void fsr4_present(void); static void fsr4_shutdown(void);      /* nvn_vk_fsr4.c */
+static int xess_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void xess_present(void); static void xess_shutdown(void);      /* nvn_vk_xess.c */
 static void fg_scene(VTex *vd, int w, int h, int reset, const double mm[16], double jx, double jy); static void fg_shutdown(void);      /* nvn_vk_fg.c (issue 119) */
 static float fsr_ratio(int mode) {
     static const float k[6] = {1.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
-    if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [witchtime] issue 190: dlaa .. dlss_ultra_performance (6 .. 10) and fsr4 .. fsr4_ultra_performance (11 .. 15) draw at the scale of the FSR 3.1 mode of the same rank, which runs in their place where they cannot */
+    if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [witchtime] issue 190: dlaa .. dlss_ultra_performance (6 .. 10), fsr4 .. fsr4_ultra_performance (11 .. 15) and xess .. xess_ultra_performance (16 .. 20) draw at the scale of the FSR 3.1 mode of the same rank, which runs in their place where they cannot */
     if (mode < 2 || mode > 5 || F.ok < 0) return 1.0f;      /* (FSR failing after this was latched: fsr_run applies the scales again) */
     if (V.device && fsr_unable()) return 1.0f;      /* fsr_setup's checks, once the device is made */
     return k[mode];
@@ -273,8 +274,29 @@ static VkImageView fsr_view(VTex *vt, int lvl0, int nlvl) {
     VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     ci.image = vt->img; ci.viewType = VK_IMAGE_VIEW_TYPE_2D; ci.format = vt->fmt;
     ci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ci.subresourceRange.baseMipLevel = (uint32_t)lvl0; ci.subresourceRange.levelCount = (uint32_t)nlvl; ci.subresourceRange.layerCount = 1;
+    VkImageViewUsageCreateInfo u = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    if (vt->storage & 4) {                         /* a mutable image whose own format has no storage (fsr_img bit 2): its views of that format are not storage views */
+        u.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (vt->storage & 2 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);
+        ci.pNext = &u;
+    }
     VKC(vkCreateImageView(V.device, &ci, NULL, &n->view));
     n->vtype = -2; n->next = vt->views; vt->views = n; R.views++;      /* vt_destroy destroys it with the image */
+    return n->view;
+}
+/* the 8-bit UNORM format of the same bits as an sRGB one (0: f is not one of those) */
+static VkFormat fsr_unorm_of(VkFormat f) {
+    return f == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : f == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : f == VK_FORMAT_A8B8G8R8_SRGB_PACK32 ? VK_FORMAT_A8B8G8R8_UNORM_PACK32 : 0;
+}
+/* a storage-capable UNORM view of an sRGB image made with fsr_img's bit 2 (the same bits, read and written as they are) */
+static VkImageView fsr_unorm_view(VTex *vt) {
+    VView *n = calloc(1, sizeof *n);
+    VkImageViewUsageCreateInfo u = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    u.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    ci.pNext = &u; ci.image = vt->img; ci.viewType = VK_IMAGE_VIEW_TYPE_2D; ci.format = fsr_unorm_of(vt->fmt);
+    ci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ci.subresourceRange.levelCount = 1; ci.subresourceRange.layerCount = 1;
+    VKC(vkCreateImageView(V.device, &ci, NULL, &n->view));
+    n->vtype = -2; n->next = vt->views; vt->views = n; R.views++;
     return n->view;
 }
 static void fsr_img(FImg *im, VkFormat f, int w, int h, int levels, int storage) {
@@ -285,6 +307,10 @@ static void fsr_img(FImg *im, VkFormat f, int w, int h, int levels, int storage)
     ci.imageType = VK_IMAGE_TYPE_2D; ci.format = f; ci.extent.width = (uint32_t)w; ci.extent.height = (uint32_t)h; ci.extent.depth = 1; ci.mipLevels = (uint32_t)levels; ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (storage & 1 ? VK_IMAGE_USAGE_STORAGE_BIT : 0) | (storage & 2 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);      /* (bit 0 alone decides storage: nvn_vk_fg.c asks for 2) */
+    if (storage & 4) {                             /* bit 2: an sRGB image that also has UNORM storage views (fsr_unorm_view: DLSS frame generation writes 8-bit pictures through them) */
+        ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
     VKC(vkCreateImage(V.device, &ci, NULL, &vt->img));
     vkGetImageMemoryRequirements(V.device, vt->img, &rq);
     vt->mem = vmem_alloc(rq, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
@@ -374,7 +400,7 @@ static void fsr_resize(int w, int h, int uw, int uh, VkFormat col) {      /* the
             double pi = 3.14159265358979, x = 2.0 * i / 127.0, y = x < 1e-6 ? 1.0 : (sin(pi * x) / (pi * x)) * (sin(0.5 * pi * x) / (0.5 * pi * x));
             lut[i] = (int16_t)lround(y * 32767.0);
         }
-        uint64_t off = ring_raw(lut, sizeof lut);
+        uint64_t off = ring_raw_host(lut, sizeof lut);
         VkBufferImageCopy c = {0};
         c.bufferOffset = off; c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1; c.imageExtent.width = 128; c.imageExtent.height = 1; c.imageExtent.depth = 1;
         cmd_begin();
@@ -444,7 +470,7 @@ static void fsr_dispatch(int p, uint32_t gx, uint32_t gy) {
     vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, F.pipe[p]);
     vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, F.pl[p], 0, (uint32_t)n, w);
     ckpt(3, NULL, NULL, NULL);                     /* WT_VK_CHECKPOINTS: the dump names FSR's pass (hb[0]) */
-    if (g_ck_on && g_ckn) g_ck[(g_ckn - 1) % CK_N].hb[0] = (uint64_t)p;
+    if (g_ck_rec && g_ckn) g_ck[(g_ckn - 1) % CK_N].hb[0] = (uint64_t)p;
     vkCmdDispatch(R.cmd, gx ? gx : 1, gy ? gy : 1, 1);
     ckpt(2, NULL, NULL, NULL);
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -599,7 +625,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
         if (F.runs++ == 0) printf("nvn_vk_fsr: motion vectors only (frame generation, upscaler off) at %dx%d\n", w, h);
         return;
     }
-    if (g_rs_mode < 6 || !(g_rs_mode < 11 ? dlss_run(vc, vd, w, h, uw, uh, reset) : fsr4_run(vc, vd, w, h, uw, uh, reset))) {      /* [witchtime] issue 190: DLSS, or FSR 4, writes FI_OUT from the same inputs (nvn_vk_dlss.c, nvn_vk_fsr4.c) */
+    if (g_rs_mode < 6 || !(g_rs_mode < 11 ? dlss_run(vc, vd, w, h, uw, uh, reset) : g_rs_mode < 16 ? fsr4_run(vc, vd, w, h, uw, uh, reset) : xess_run(vc, vd, w, h, uw, uh, reset))) {      /* [witchtime] issue 190: DLSS, FSR 4 or XeSS writes FI_OUT from the same inputs (nvn_vk_dlss.c, nvn_vk_fsr4.c, nvn_vk_xess.c) */
     fsr_dispatch(P_PREP, src_x, src_y);
     fsr_dispatch(P_LUMA, spd_x, spd_y);
     fsr_dispatch(P_SCPYR, spd_x, spd_y);
@@ -715,7 +741,7 @@ static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const Vi
         if (!fsr_dither_is_pattern(px)) { printf("nvn_vk_fsr: dither pattern %d is not the game's kind (R 1 .. 254, G = 255 - R): left as it is\n", i + 1); return NULL; }
         for (int k = 0; k < FSR_DN; k++) {
             fsr_dither_phase(px, ph, k);
-            c.bufferOffset = ring_raw(ph, sizeof ph);      /* (may submit: before the commands that use it) */
+            c.bufferOffset = ring_raw_host(ph, sizeof ph);      /* (may submit: before the commands that use it) */
             cmd_begin();
             FImg im;
             fsr_img(&im, vt->fmt, 64, 64, 1, 0);
@@ -857,6 +883,7 @@ static void fsr_mv_build(MvJob *j) {
     in.int_attrs = j->key[0]; in.sint_attrs = j->key[1]; in.int_tex = j->key[2]; in.sint_tex = j->key[3];
     in.target = 1; in.ssbo_base = 20; in.image_base = 32; in.wmask_binding = 38; in.loopdebug = vk_loopdebug();      /* as vstage_build, with no forced outputs */
     in.prev_cbufs = 1u << 3 | 1u << 14; in.prev_base = 40;
+    in.cb_ubo = D.cb_ubo;                          /* the layout (g_mv_dl) and the writes take CB_DT: the text declares the same kind of block */
     if (!mx_translate(&in, &out)) { g_mvd.bad++; InterlockedExchange(&mp->state, -1); return; }
     VkShaderModule vm = (out.prev_cbufs >> 14 & 1) && !out.nsmp && !out.ssbos && !out.images && out.prev_loc < 32 ? module_from_glsl(0, out.glsl, "motion vectors, a vertex stage", &g_spv_unused) : NULL;
     free(out.glsl);
@@ -991,11 +1018,13 @@ static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint3
     for (unsigned n = 1, ib = 0; n < 18; n++) {    /* the vertex stage's buffers lead draw_prepare's list, in this order */
         if (!(vs->cbufs >> n & 1)) continue;
         const BufRef *b = &bufs[ib++];
-        if (!b->zero && b->buf != R.ring) return;
-        e->b[e->nb].binding = n; e->b[e->nb].buf = b->zero ? R.zero : b->buf; e->b[e->nb].off = b->zero ? 0 : b->off; e->b[e->nb].range = b->zero ? 65536 : b->size; e->nb++;
+        if (!b->zero && b->buf != R.ring_gpu) return;
+        e->b[e->nb].binding = n; e->b[e->nb].buf = b->zero ? R.zero : b->buf; e->b[e->nb].off = b->zero ? 0 : b->off; e->b[e->nb].range = b->zero ? 65536 : b->size;
+        if (D.cb_ubo && e->b[e->nb].range > 65536) e->b[e->nb].range = 65536;      /* as draw_prepare: the block is uvec4 c[4096] */
+        e->nb++;
     }
-    e->b[e->nb].binding = 54; e->b[e->nb].buf = R.ring; e->b[e->nb].off = q->p14; e->b[e->nb].range = q->n14; e->nb++;
-    if (q->prev >> 3 & 1) { e->b[e->nb].binding = 43; e->b[e->nb].buf = R.ring; e->b[e->nb].off = q->p3; e->b[e->nb].range = q->n3; e->nb++; }
+    e->b[e->nb].binding = 54; e->b[e->nb].buf = R.ring_gpu; e->b[e->nb].off = q->p14; e->b[e->nb].range = q->n14; e->nb++;
+    if (q->prev >> 3 & 1) { e->b[e->nb].binding = 43; e->b[e->nb].buf = R.ring_gpu; e->b[e->nb].off = q->p3; e->b[e->nb].range = q->n3; e->nb++; }
     e->vnb = vnb; e->vna = vna;
     memcpy(e->vbd, vbd, vnb * sizeof *vbd); memcpy(e->vad, vad, vna * sizeof *vad); memcpy(e->vb, vb, vnb * sizeof *vb); memcpy(e->vo, vo, vnb * sizeof *vo);
     for (int i = 0; i < 16; i++) if (vkept[i] && vkept[i]->busy < R.serial + 256) vkept[i]->busy = R.serial + 256;      /* a kept buffer dropped before the pass stays until it has run (vrc_collect) */
@@ -1008,7 +1037,7 @@ static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint3
 static void fsr_mv_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept) {
     if (!g_mvd.open) return;
     g_mvd.open = 0;
-    if (indexed && ib != R.ring && !ikept) return;
+    if (indexed && ib != R.ring_gpu && !ikept) return;
     if (ikept && ikept->busy < R.serial + 256) ikept->busy = R.serial + 256;      /* issue 283: indices in a kept buffer (PR 276) stay until the pass has run, as the kept vertex streams do */
     MvDraw *e = &g_mvd.d[g_mvd.n++];
     e->indexed = indexed; e->ib = ib; e->iboff = iboff; e->it = it; e->count = count; e->inst = inst; e->first = first; e->base = base; e->first_inst = first_inst;
@@ -1106,7 +1135,7 @@ static void fsr_mv_dump(Tex *depth, VTex *vd, int w, int h) {
 static void fsr_mv_streams(int from_cb, VStage *vs) { if (g_mvlog.on > 0 && !R.ncol && fsr_scene_depth()) { g_mvlog.cb_draws += from_cb != 0; g_mvlog.ssbo_draws += vs->ssbos != 0; } }
 /* nvn_vk_draw.c, at shutdown (the GPU is idle; the images went with the others) */
 static void fsr_shutdown(void) {
-    fg_shutdown(); dlss_shutdown(); fsr4_shutdown();
+    fg_shutdown(); dlss_shutdown(); fsr4_shutdown(); xess_shutdown();
     for (int i = 0; i < 2; i++) { free(g_mv.s[i].b); free(g_mv.s[i].d); }
     memset(&g_mv, 0, sizeof g_mv);
     if (g_mvj_thread) {                            /* the pipeline thread first: it uses the device */
@@ -1140,7 +1169,7 @@ static void fsr_present(void) {
                                        (long long)F.frame, g_mvlog.draws, g_mvlog.blocks, g_mvlog.paired, g_mvlog.moved, g_mvlog.unnamed, g_mvlog.gone, g_mvlog.cb_draws, g_mvlog.ssbo_draws, g_mvlog.replayed, g_mvd.pipes, g_mvd.pipe_ms, g_mvd.bad);
         g_mvlog.draws = g_mvlog.blocks = g_mvlog.paired = g_mvlog.unnamed = g_mvlog.gone = g_mvlog.moved = g_mvlog.cb_draws = g_mvlog.ssbo_draws = g_mvlog.replayed = 0;
     }
-    dlss_present(); fsr4_present();
+    dlss_present(); fsr4_present(); xess_present();
     mv_flip(&g_mv);
     F.frame++;
 }

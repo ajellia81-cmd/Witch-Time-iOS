@@ -1132,13 +1132,25 @@ generator chosen. `runtime/nvn_vk_fg.c`; the present path is `vk_present2` in `r
 - **What the window gets**: when the game finishes frame N, the picture between N-1 and N is presented where N was until
   now (at its tick), and N itself half a game frame later. `vk_present2` runs its swapchain part twice (the crop, the
   bars, the overlay, the PC menu and the HDR pass on both pictures); the real frame is kept in `g_pend[1]` and a timer
-  thread (`fg_timer`) posts its present to the render thread (`nvn_vk_fg_flush_job`). The game's clock and tick do not
-  change. The real frame is on screen half a frame later than without it.
+  thread (`fg_timer`) posts its present to the render thread (`nvn_vk_fg_flush_job`). The real frame is on screen half a
+  frame later than without it.
 - **It needs an upscaler mode** (any but off): the motion vectors, the jitter and the camera are `fsr_run`'s
   (`fg_scene`). A frame without a scene (menus, movies) is presented as before, with no generated picture.
 - **It needs a display that takes two presents a game frame**: with a present mode that waits for the display (FIFO: AMD's
-  Windows driver has no mailbox) and a measured refresh rate under twice the game's rate, nothing is generated and the
-  log says so once (`nvn_vk_fg: no generated picture: ...`), as two presents would halve the game's speed there.
+  Windows driver has no mailbox) on a display of 120 Hz and up, the game is released at half the refresh at most
+  (`display_fg_cap`; frame_rate 144 on a 144 Hz display: 72 ticks a second, 144 pictures). The cap is never under 60, so
+  frame_rate 60 does not change, and it is off while the generator chosen has turned itself off. A fixed-step scene's
+  even step follows the capped tick (`game_pace_hz`), the display lock stays the one taken against frame_rate and the cap
+  only raises its refreshes per tick. Under a 120 Hz display, with a measured refresh rate under twice the game's rate,
+  nothing is generated and the log says so once (`nvn_vk_fg: no generated picture: ...`), as two presents would halve
+  the game's speed there.
+- **From Hotel Luigi #163** (both generators run there on an RTX 5070 Ti and an Intel Arc B390): the window texture is
+  sRGB, which has no storage, so the pictures NGX writes from a compute pass are images of ours with UNORM storage views
+  and the frame goes in as a copy. AMD's context is configured with `FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY`
+  (without it the result was 3, as issue 119's testers logged); its picture comes out in linear values, so it writes into
+  a UNORM image (`G.lin`) and a blit encodes it. AMD's descriptor pool (16000 sets, 8 million descriptors of each type) is
+  asked for again with half as many after a driver refuses it. Logs: `WT_NGX_LOG=1 | 2` (NGX's own messages, verbose at
+  2), `WT_FG_VERBOSE=1` (all of AMD's messages), `WT_FG_TRACE=1` (device functions AMD asks for and does not get).
 - **fsr**: the player's `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_framegeneration_vk.dll` (AMD FSR SDK 2.4.0)
   beside `witch-time.exe`, through AMD's MIT headers (`runtime/third_party/ffx_api`, now with
   `framegeneration/include`). Only AMD's frame generation CONTEXT is used: configured each frame without a swapchain or
@@ -1161,8 +1173,9 @@ generator chosen. `runtime/nvn_vk_fg.c`; the present path is `vk_present2` in `r
   neither moves nor smears. A scene frame without a second draw gives the finished frame as its own. Seen on Linux in
   the training room with `WT_FG_HUDSHOT=<frame>` (a test: the frame and the copy as two BMP files): the frame had a
   full-screen help page over it, the copy only the scene. Off: the generators get the finished frame only.
-- **Not done**: the generators see the 8-bit picture also with HDR on; the frame-pacing statistics count the generated
-  picture as the frame; the in-game Options tab does not list the three rows (the launcher and the PC panel do).
+- **The frame-time overlay** counts the generated pictures too: "120(60) fps  16.7 ms" (on screen, the game's).
+- **Not done**: the generators see the 8-bit picture also with HDR on; the in-game Options tab does not list the three
+  rows (the launcher and the PC panel do).
 
 ## Object motion vectors (2026-11-11; with FSR, experimental)
 
@@ -1866,6 +1879,52 @@ Two GPU shader-translator changes (`MX_VK_VERSION` 24) and a set of Vulkan rende
   3,751 variants made ahead, prep 43.6 s / 10,073 variants); `WT_VK_GPL=0` after: 4 stages made at a draw / 0 ms, 0 hold
   lines with `80000000`, 3,751 variants made ahead, prep 40.3 s. `wtbuild smoke` passes; 60 fps, 0 device losses.
   Not run: Windows, NVIDIA and Intel; preparation time on the reporter's Xeon.
+
+## Performance audit, first fixes (2026-12-05)
+
+A static audit of the runtime and the build (seven subsystems, each finding checked by a second reader) gave these
+small fixes; the larger ones (jump tables decoded at lift time, a fenced stream ring, NZCV in locals, movies read on
+demand, constant buffers as uniform blocks on NVIDIA and Intel) are not done.
+- `br` dispatch switches: `compile.rs` no longer counts their one-`case`-per-instruction lines toward the optnone
+  threshold (RULES 2: every object compiles again). 61 functions at optnone before, 17 after; `f_7100682c60` (3.5 % of
+  the main thread in the ride) went from 21,020 stack accesses to 8,479. Two files now take 145 s and 172 s on a
+  7800X3D (the 900 s limit still guards); a full compile 326 s at the default jobs.
+- `game.so` on Linux is linked with `-Bsymbolic-functions`: 30,285 PLT slots to 36, none for an `f_` / `u_` function.
+- The first-run preparation: archive vertex stages no longer get the vertex + empty fragment library (`lib2`; no
+  pipes.bin on this PC has a vertex stage drawn alone; a program handed over without a fragment stage still gets it in
+  `job_prog`): 10,061 libraries for 10,070 variants. Compute stages that write images are made ahead too.
+- `pipelines_v<MX_VK_VERSION>_<gpu>_<driver>.bin`: the old name piled every translator version into one file read in
+  full at every start (219 MB, 792 ms before the device is ready, on this PC). This GPU's files of other versions or
+  drivers are deleted at start; an unversioned file of the same driver is renamed once, so a player whose marker says
+  "prepared" keeps its libraries. Other GPUs' files stay.
+- The container index reads a file's magic before the whole file: B3's 57 MB of DAT archives were read at every start
+  and thrown away (index now 0.0 s).
+Linux, RX 9070 XT (RADV), `wtbuild perf-bench run cutscene 1.0` on a fresh cache with `WT_VK_HOLDLOG=1`, a busy PC
+(load 4.4-4.8): preparation 56.3 s (10,070 variants, 14 workers), 26 holds / 101 ms (5 of them vertex stages with
+forced outputs 8 or 10 that a worker was still translating, 92 ms: not prepared ahead, recorded for the next run),
+59.6 fps, 99.5 % of frames at 60. Not run: Windows, NVIDIA, Intel, a second (marked) start.
+## Performance audit, lifted code (2026-12-06)
+
+Two of the audit's larger items, both in the lifter. With both switches off the lift is byte-identical to the one
+before.
+- Jump tables decoded at lift time (`lifter/jumptable.rs`, `WTBUILD_JUMP_TABLES=0` off): a function with a `br` used to
+  get a dispatch switch with one `case` per instruction, so every label was a merge point. The bound (`cmp` + `b.hi`
+  and kin, or an `and` mask), the read-only table and its load are now read back from the code: 3,584 of 6,688 `br`
+  sites decode, and the 2,220 of 5,051 functions whose every `br` decodes switch over their table targets only. A
+  target outside the function still goes to `call_indirect`.
+- NZCV in a local `RcFlags fl` of each lifted function (`WTBUILD_NZCV_LOCAL=0` off), in the main lift, caves and the
+  SDK lift: written back to `Ctx` at every exit (calls, `svc`, returns, branches out, the dispatch default) and read
+  again after a call. Guest stores are `memcpy` that may alias `Ctx`, so clang kept every flag store on `Ctx`. The
+  #322 and #343 guards now find their sites by instruction word, not by the lifted text (4 of 4 port guards applied).
+- Build: a full compile 237 s / 1,798 s CPU before, 101 s / 791 s after (single runs on a shared PC); `game.so` 144.2
+  to 109.2 MB; lifted C 409.6 to 383.9 MB; 17 optnone files, as before.
+- Game, against origin/main a9c645f, interleaved, nothing else on the GPU (RX 9070 XT, RADV): shibuya 1.0 main
+  3.36 / 3.27 to 3.11 / 3.12 ms a frame, MainJob1 3.01 / 3.01 to 2.85 / 2.83, all threads 11.9 / 11.6 to 11.3 / 11.3;
+  cutscene 1.0 main 3.34 to 3.20, MainJob1 3.15 to 2.88, all threads 13.0 to 12.4. render and MainDraw unchanged;
+  fps capped at 59.4 either way. No fault or exit code in about 27 minutes of play.
+- Not run: each change on its own, tokyo, a CPU-bound setting, Windows. lifter-check still checks only the
+  flags-on-`Ctx` text; the local-flag text is covered by the goldens and the game runs.
+
 ## Launcher and in-game look (2026-11-01)
 
 One design language for the launcher's screens, the PC settings panel and the first-start screen, from the project's
@@ -2492,6 +2551,78 @@ What it takes (found by reading main with `llvm-objdump` and by gdb watchpoints 
 
 Next: a run on a 21:9 monitor.
 
+## Phones and foldables: other shapes and the Thor's CPU (2026-12-04)
+
+Android takes the screen's shape (aspect_ratio forced to auto, `gfx_options.c`); the Thor is 16:9, so none of the aspect
+work had run there. Simulated on the Thor with `adb shell wm size` (natural orientation: `968x2376` = a 2.45:1 cover screen,
+`1812x2176` = a 1.2:1 inner screen; `wm size reset` after), the game run in place (`build/game.tbl`):
+- 2.45:1 (`aspect_ratio auto: the window is 2376x968`): title, Practice loading, Shibuya with the HUD at the edges,
+  subtitles centred, 60 fps. Every edit of the aspect work reaches `game.tbl` (an edit with no native form stops the table step).
+- **Narrower than 16:9 the HUD stayed in the middle 16:9 band** (health a sixth of the way down at 1.2:1). `h_ui_element`
+  now moves a `hud*` root in a corner (200 or more from the centre both ways) by `ui_y0`, as wider it moves by the extra
+  width; `hud_area = 16:9` keeps it in the middle, and the HUD Layout row is shown on Android again. The ride's cutscene
+  bars (`huda02a`, 1280 across at y = +-360) go to a taller screen's top and bottom as `event0020`'s shutter does (not seen).
+- **Scene targets narrower than 16:9**: `rs_xstretch` is the ratio * 9/16 there too, so a 1.2:1 scene is drawn at 0.675 of
+  the columns it had (it drew 1.5 times what it showed). GPU 15.2-16.9 -> 14.6-15.9 ms at the same draws, the picture's
+  detail the same. The screen filters' viewport grows in y instead of x there (the taller camera); the Verse opening's wipe
+  was seen whole, the Clouds of Erasure's tint not.
+- Folding or unfolding during play: the game takes the new shape (below, "The shape while the game runs"). `density` is in
+  the activity's `configChanges`: a density change would have made the activity again, which SDL takes as quitting.
+- Touch controls: scaled by min(1, height / 400 dp, width / 700 dp), at least 0.6, and offset by the cutout's safe insets.
+  On a 904x2316 screen at 420 dpi (a Galaxy Z Fold cover screen) they are 0.86 and do not overlap. A black strip of the
+  status bar's height stayed at the top in that simulation (the window is made 55 px short of the screen in every `wm size`
+  run, at 968 high it went away): not seen on a real foldable.
+
+**CPU** (Thor, Shibuya route of `mid.sh`, scale 0.8; the route is the same frame for frame, so frame windows match
+between runs; the numbers are means over 23 windows of 300 frames):
+- simpleperf on the release build (`profileable` in the manifest): the render thread is 0.66 of a core, memcpy of the
+  ring 9 %, replay 7 %, draw preparation 7 %, clock reads 3 % (58 ns a `clock_gettime`, 37 ns the raw counter: left as is),
+  `vlay_number` 5 % (a memset, a 400-byte compare and two thread-local lookups a draw; the lock and a 400-byte FNV when
+  layouts take turns). It now keeps each thread's last 16 layouts by a hash of the words in use: replay 10.6 against 11.0 ms.
+- **Core placement** (`display_perf_thread`, a no-op on Linux / Android before): the game's threads, the render thread and
+  the refresh clock on every core above the slowest class (`cpu_capacity`): p99 frame time 23.2 -> 21.1-21.9 ms, 1 % low
+  43.9 -> 47.0-48.3 fps, CPU 26.7 -> 24.4 ms a frame; the render thread's replay is 0.5 ms longer (5 cores for all of
+  them). Only the render thread pinned: no gain (p99 23.0). `WT_PCORES=0`: left to the system.
+- Thread priorities are nice values on Android (`SetThreadPriority`, also for a thread created suspended). Alone: no change
+  on this route; they keep the pipeline workers below the game while shaders are prepared.
+
+Tried and dropped (GPU 13.83 ms on the route throughout):
+- Depth clears as the pass's load op (Turnip logs "Disabling LRZ because 'CmdClearAttachments' at draw 0" about 2,500 times
+  in a 95 s run with `TU_DEBUG=perf`): +0.19 ms of GPU. Most of the scene's draws skip LRZ anyway ("Skipping LRZ due to FS").
+- A view format list for the compressed textures (mutable without a list, Turnip makes them linear): no change measured.
+- `WT_VK_SPLIT` 60: as 20; 0: p99 25.4 ms, 1 % low 41 fps.
+- The two passes without attachments (programs #5548, #1693: 1280x720 fragments writing 640x360 storage images) are
+  2.0 ms of the 12.3 ms in a fight; they stay at the game's size (`g_rs_keep`).
+
+**The shape while the game runs** (2026-12-04): on a phone with a hinge (`android.hardware.sensor.hinge_angle`) the app sets
+`RECOMPS_ASPECT_MAX=2.75` (the widest cover screen, a Galaxy Z Fold3's 2268x832, is 2.73). The game's three window textures
+and the render-target heap are made for that width at the start (`h_screen_docked` at `0x7100d0c994`, `h_gfx_setup`,
+`aspect_extra`); the game only ever crops inside them. Its own docked / handheld change (`0x7100cfd9f4`: a latch at
+`0x7104f1b9f0`, a 3-frame countdown at `0x710224b6e0`, then the screen getter, `nvnWindowSetCrop`, the window size at
+graphics + `0x10cc`, its scene targets made again, the cameras that follow the window) does the rest, started without a mode
+change:
+- `display.c` `shape_poll`: `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED`, held 400 ms, 1 % from the shape asked for last, not wider
+  than the window textures -> `game_aspect_want`.
+- `h_ui_element` (the game's main thread, every frame) sets the latch and the countdown; the getter called at `0x7100cfdbdc` /
+  `0x7100cfdc54` switches `game_aspect`, the shape every override reads, at the moment the game crops.
+- What the game set up once for the old shape: the cameras `h_camera_perspective` gave it (pool `*0x71024ac350`, records of
+  0x410: aspect +0x3d8, angle +0x3dc, size +0x3c8, changed +0x3f4) get the new one and their view again (`h_camera_view`,
+  an override of `0x7100cba384`, keeps each camera's last view: the projection and the culling frustum are made there, and the
+  fights' HUD camera gets its view once, at `0x7100c04b20`: its icons were culled); the UI's flat projection (slot 0) again.
+- The renderer (`rs_aspect` reads `game_aspect`): images whose stretch or class changed are made again between two frames
+  (`rs_apply`, 5 images per change); targets of the window's shape are found by the picture's shape, not the window texture's.
+- Movies are centred in the game's window crop (the draw's viewport), not the whole window texture (handheld: a 720-high crop
+  of a 900-high texture).
+Tested on the Thor with `wm size` (16:9 -> 2.45:1 -> 1.2:1 -> 16:9 in a Shibuya fight, and the opening movie 2.45:1 -> 1.2:1):
+the picture fills the screen about a second after each change, the HUD at the new corners, 60 fps. A start at 16:9 with the
+wider textures: GPU 13.83 ms on the route, as without. Not run on a real foldable.
+
+**Back from the background** (2026-12-04): Home and back left a black screen with the game running behind it (every present
+failed, the swapchain never made again). Android gives the app another window, and the surface of the old one is lost:
+`surface_current` (`nvn_vk_draw.c`) skips the present while there is no window and makes the surface and swapchain again
+from a new one (or after `VK_ERROR_SURFACE_LOST_KHR`); `swapchain_create` no longer ends the game on a lost surface there.
+The game keeps running while the app is away (as on the PC when minimised).
+
 ## HDR: Linux, and the scene's lights above white (2026-11-11; issue 180)
 
 The HDR output of finding 147 (an HDR10 or scRGB swapchain, the game's 8-bit picture turned into light by one pass,
@@ -2731,6 +2862,37 @@ closed its tutorial, `spawn em0010 2` made two enemies that attacked; `effect 74
 their effects and `effect 3 em0010` (file not loaded) answered "not played"; `phase p120_ShibuyaScramble` then loaded Shibuya, where
 `spawn em0030 3` made three. Not tried: a sub-phase in the middle of a chapter that expects the state of the one before it, objects
 other than those two enemies, Windows. A spawned enemy is in no verse, so a fight's end does not wait for it.
+
+## Fixes to the game's own data (2026-12-05; issue 356)
+
+Issue 356: on Color My World's charged Heel Stomp, Madama Butterfly's legs stomp without a whoosh; the reporter says the
+Switch game does the same. Sound cues are data: each motion `X.mot` of an object has `X_<n>_seq.bxm` files (PlatinumGames'
+binary XML) whose `<SeTrack>` lists `<Seq StartTime EventName PartsNo .../>`.
+
+- Color My World is `plcombo_wp1090.csv` (core): `BFK` is `PL0000_432A`; Kick let go inside its Flag0=512 window
+  (0 to 0.333 s) gives `432C` (plain), held past it `432B` then `432D` (charged); in the air `4350` / `4352` / `4353`.
+- `pl0000_432d_0_seq` spawns the limb with FreeArg 181: dispatcher `f_71004ee9c4` -> `f_710050f978` id 180 (table at
+  0x7101837676) -> action 46 -> `f_71005143f8` plays `ET0066_432d` (in the air: 225 -> 224 -> 75 -> `ET0066_4353`).
+- `et0066_432d` and `4353` (`et/et0066.dat`, `et_000.pkz`) have eight stomps (AttackTrack at 0.533 to 2.1 s, legs
+  PartsNo 20 and 4) and only two cues, the portal and one `et0065_Wsh_Sting` at 0.1 s as the legs appear. The plain
+  `432c` / `4352` have one hit at 0.117 s with that whoosh just before it; the game's other multi-stomp leg motions
+  (`et0066_4236`, `429b`) play `et0065_Wsh_RushSting` two frames before each hit, on the hitting part.
+- Not on this path: `pl0010_0119` (Heel Stomp of `plcombo_wp3060.csv`, the moveset the Chapter 1 test save ran, no hold
+  branch) and its `_9` seq sets, which are chosen by `SEQNO_9` in the eminfo tables of enemy Bayonettas
+  (`f_7100348f84`); `et0063`'s 0c02 / 0c03 / 0c04 (one three-limb volley, by design one whoosh stream).
+
+`wtbuild`'s `text` step makes the fix from the player's dump (`src/fixes.rs`): `et/et0066.dat` through the game's own
+decoder, a `et0065_Wsh_RushSting` two frames before each hit of `et0066_432d_0` and `et0066_4353_0` (the existing cue
+copied, time and PartsNo set), written as the loose file `mods/_witchtime-fixes/romfs/et/et0066.dat`; only those two
+members change (74 in the file). A dump whose file has another shape (a whoosh already at the hits, a file that does not
+read back as it is) is logged and left as the game has it. Mods are layered by name, the last wins: a player's own mod of
+`et0066.dat` whose name starts with a letter wins over it; `[mods] _witchtime-fixes = off` turns it off.
+Run on Linux (training room, fresh game, hidden and muted; a fresh game lacks Heel Stomp, skill `wp01_34`, so its bit was set
+from gdb: `*(u32 *)(G + 0x800) |= 0x200`, G = `*(u64 *)0x710249c4f0`, checked by `f_7100453c9c`): the game loads the fix
+("1 of the game's 405 files replaced ... from _witchtime-fixes"), and back, forward, held Kick played `PL0000_432A`, `432B`,
+`432D` and `ET0066_432d` (in the air `4350`, `4351`, `4353` and `ET0066_4353`). The game's own output (`WT_WAV`, the byte
+count reset from gdb at the limb's start): a charged stomp that hit nothing is silent from 0.9 s on without the fix; with it,
+broadband bursts sit on the cue times, clearest at 1.05 and 2.07 s. Not heard by ear; not run on Windows or a Steam Deck.
 
 ## Next blockers (most urgent first)
 

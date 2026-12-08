@@ -32,7 +32,11 @@ static const char *const k_default_ini =
 "; Delete the file to get it written again with these defaults. A line starting with ';' is a comment.\r\n"
 "; A new version updates these comments and adds its new keys when the game starts. Your values stay; the file as it was\r\n"
 "; goes to graphics.ini.bak, which is where your own comments are then.\r\n"
+#ifdef __ANDROID__
 "; Every value below is the default; the defaults draw exactly what the game draws on the console.\r\n"
+#else
+"; Every value below is the default; the defaults draw what the game draws on the console, but for deband (on).\r\n"
+#endif
 "\r\n"
 "; renderer = vulkan | opengl\r\n"
 ";   vulkan: the default since 2026-10-09. opengl: the first renderer (NVIDIA only), kept as a fallback.\r\n"
@@ -91,8 +95,8 @@ static const char *const k_default_ini =
 "\r\n"
 #endif
 "; console_mode = docked | handheld\r\n"
-";   What nn::oe::GetOperationMode answers. It does not set the render size (resolution_scale does); kept for study,\r\n"
-";   leave it at docked.\r\n"
+";   What nn::oe::GetOperationMode answers, and the game's scenes follow it: 1600x900 docked, 896x496 handheld (in a\r\n"
+";   1280x720 picture); resolution_scale multiplies either. Handheld on a PC is kept for study: leave it at docked.\r\n"
 #ifdef __ANDROID__
 ";   Android: handheld, as on the console in the hand (measured on an Adreno 740: about a third less GPU time).\r\n"
 "console_mode = handheld\r\n"
@@ -142,7 +146,7 @@ static const char *const k_default_ini =
 "; profile = custom | low\r\n"
 ";   custom: every key of this file as written. low: the set measured for a weak or integrated GPU (2026-10-12, Intel\r\n"
 ";   integrated: 4.2 ms of GPU time per fight frame instead of 9.0): resolution_scale = 0.5, the game's own texture\r\n"
-";   filtering, vsync = clock; those keys of the file are then not used. The log says which profile is active.\r\n"
+";   filtering, vsync = clock, deband = off; those keys of the file are then not used. The log says which profile is active.\r\n"
 "profile = custom\r\n"
 "\r\n"
 "; aspect = keep | stretch      (Vulkan)\r\n"
@@ -162,7 +166,7 @@ static const char *const k_default_ini =
 "aspect_ratio = 16:9\r\n"
 #endif
 "\r\n"
-"; hud_area = screen | 16:9      (with aspect_ratio wider than 16:9; at once)\r\n"
+"; hud_area = screen | 16:9      (with aspect_ratio other than 16:9; at once)\r\n"
 ";   screen: the HUD's corners (health, gauges, score) at the screen's edges. 16:9: kept in a 16:9 area in the middle.\r\n"
 #ifdef WT_IOS
 ";   iOS: 16:9, the HUD clear of the Dynamic Island and the screen's rounded corners.\r\n"
@@ -206,6 +210,16 @@ static const char *const k_default_ini =
 ";   on: the game's moving noise over the picture. off: a clean picture; the vignette stays. Applies while the game runs.\r\n"
 "film_grain = on\r\n"
 "\r\n"
+"; deband = on | off      (Vulkan)\r\n"
+";   on: smooths the blocky colour bands of dark skies, fog and glows at the present (edges and texture are kept).\r\n"
+";   off: the picture exactly as the game draws it. Applies while the game runs.\r\n"
+#if defined(__ANDROID__) || defined(WT_IOS)
+";   Android and iOS: off, the extra full-screen pass costs frame rate a phone does not have (iOS: the console's picture).\r\n"
+"deband = off\r\n"
+#else
+"deband = on\r\n"
+#endif
+"\r\n"
 "; upscaler = off | fsr3 | fsr3_quality | fsr3_balanced | fsr3_performance | fsr3_ultra_performance      (Vulkan; experimental)\r\n"
 ";   fsr3: AMD FSR 3.1 as anti-aliasing at the internal resolution: jagged edges, shimmer and the screen-door of fading\r\n"
 ";   objects are smoothed over frames.\r\n"
@@ -215,15 +229,24 @@ static const char *const k_default_ini =
 ";   across, never below 900p) and FSR 3.1 upscales it to the internal resolution: faster, a little softer. Above 900p only.\r\n"
 "; upscaler = ... | dlaa | dlss_quality | dlss_balanced | dlss_performance | dlss_ultra_performance      (experimental, untested)\r\n"
 ";   NVIDIA DLSS in FSR's place at the same scales (dlaa: at the internal resolution). NVIDIA RTX on Windows or Linux, and\r\n"
-";   it needs your own copy of NVIDIA's DLSS file beside witch-time(.exe): nvngx_dlss.dll on Windows (take it from a game\r\n"
-";   that has DLSS), libnvidia-ngx-dlss.so.<version> on Linux (from NVIDIA's DLSS SDK); it is not shipped here. Without\r\n"
-";   it, or on another GPU, the FSR 3.1 mode of the same name runs instead.\r\n"
+";   it needs NVIDIA's DLSS file beside witch-time(.exe), which is not shipped here: the launcher downloads it from\r\n"
+";   NVIDIA's GitHub once you accept NVIDIA's licence (Settings > Upscaling > Get DLSS; RecompLauncher: the NVIDIA DLSS\r\n"
+";   tick), or put your own copy there: nvngx_dlss.dll on Windows (from a game that has DLSS), or\r\n"
+";   libnvidia-ngx-dlss.so.<version> on Linux (from NVIDIA's DLSS SDK). Without it, or on another GPU, the FSR 3.1 mode\r\n"
+";   of the same name runs instead.\r\n"
 "; upscaler = ... | fsr4 | fsr4_quality | fsr4_balanced | fsr4_performance | fsr4_ultra_performance      (experimental, untested)\r\n"
 ";   AMD FSR 4 in FSR 3.1's place at the same scales (fsr4: at the internal resolution). AMD Radeon RX 6000 or newer on\r\n"
-";   Windows with Adrenalin 26.10.1 or newer, and it needs your own copies of amd_fidelityfx_loader_vk.dll and\r\n"
-";   amd_fidelityfx_upscaler_vk.dll beside witch-time.exe (from AMD's FSR SDK 2.4.0 or newer, or a Vulkan game that has\r\n"
-";   FSR 4; they are not shipped here; the driver's amdxcffx64.dll is for DirectX 12 and does not work). Without them,\r\n"
-";   or on another GPU, the FSR 3.1 mode of the same name runs instead.\r\n"
+";   Windows with Adrenalin 26.10.1 or newer, and it needs amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll\r\n"
+";   beside witch-time.exe, which are not shipped here: the launcher downloads them from AMD's GitHub once you accept\r\n"
+";   AMD's licence (Settings > Upscaling > Get FSR 4; RecompLauncher: the AMD FSR 4 tick), or put your own copies there\r\n"
+";   (FSR SDK 2.4.0 or newer, or a Vulkan game that has FSR 4; the driver's amdxcffx64.dll is for DirectX 12 and does not\r\n"
+";   work). Without them, or on another GPU, the FSR 3.1 mode of the same name runs instead.\r\n"
+"; upscaler = ... | xess | xess_quality | xess_balanced | xess_performance | xess_ultra_performance      (experimental, untested)\r\n"
+";   Intel XeSS Super Resolution in FSR 3.1's place at the same scales (xess: at the internal resolution). Windows; best\r\n"
+";   on Intel Arc, slower and softer on other GPUs. It needs libxess.dll beside witch-time.exe, which is not shipped here:\r\n"
+";   the launcher downloads it from Intel's GitHub once you accept Intel's licence (Settings > Upscaling > Get XeSS;\r\n"
+";   RecompLauncher: the Intel XeSS tick), or put your own copy there (the XeSS SDK's bin/libxess.dll, 2.0 or newer, or\r\n"
+";   one from a game that has XeSS). Without it, or where XeSS cannot run, the FSR 3.1 mode of the same name runs instead.\r\n"
 ";   Applies when the PC settings panel closes.\r\n"
 #ifdef WT_IOS
 ";   iOS: off. FSR 3.1 to the screen cost 7 ms a frame (35 % of the GPU); frame generation keeps its motion vectors anyway.\r\n"
@@ -233,15 +256,15 @@ static const char *const k_default_ini =
 #endif
 "\r\n"
 "; sharpness = 0 .. 100      (with an upscaler mode above)\r\n"
-";   0: the picture as the upscaler gives it. Above 0 it is sharpened after the upscaler, FSR 3.1, DLSS or FSR 4 alike\r\n"
-";   (AMD's RCAS filter): 100 is the strongest. High values can show bright outlines and more noise. Applies while the\r\n"
-";   game runs.\r\n"
+";   0: the picture as the upscaler gives it. Above 0 it is sharpened after the upscaler, FSR 3.1, DLSS, FSR 4 or XeSS\r\n"
+";   alike (AMD's RCAS filter): 100 is the strongest. High values can show bright outlines and more noise. Applies while\r\n"
+";   the game runs.\r\n"
 "sharpness = 0\r\n"
 "\r\n"
 "; frame_generation = off | on      (Vulkan, Windows; experimental, untested)\r\n"
 ";   A generated picture is shown between every two frames of the game, so the screen gets twice the game's frame rate.\r\n"
-";   It needs an upscaler mode above (any but off: that is where the motion vectors come from), your own DLLs beside\r\n"
-";   witch-time.exe, and a display that shows twice the game's frame rate (120 Hz for 60 fps) or vsync = off.\r\n"
+";   It needs an upscaler mode above (any but off: that is where the motion vectors come from), its files beside\r\n"
+";   witch-time.exe (below), and a display that shows twice the game's frame rate (120 Hz for 60 fps) or vsync = off.\r\n"
 ";   Menus, movies and anything without a 3D scene are shown as they are. It adds about half a frame of delay, and the\r\n"
 ";   HUD can smear on generated pictures. Where it cannot run the game is shown as before and the log says why.\r\n"
 ";   Applies while the game runs.\r\n"
@@ -253,9 +276,9 @@ static const char *const k_default_ini =
 #endif
 "\r\n"
 "; frame_generator = fsr | dlss      (with frame_generation = on)\r\n"
-";   Whose frame generation makes the pictures, with your own DLLs beside witch-time.exe:\r\n"
+";   Whose frame generation makes the pictures, with its files beside witch-time.exe (Get FSR 4 and Get DLSS fetch them):\r\n"
 ";   fsr: AMD's amd_fidelityfx_loader_vk.dll and amd_fidelityfx_framegeneration_vk.dll (FSR SDK 2.4.0 or newer).\r\n"
-";   dlss: NVIDIA's nvngx_dlss.dll and nvngx_dlssg.dll from a game that has DLSS frame generation (RTX 40 or newer).\r\n"
+";   dlss: NVIDIA's nvngx_dlss.dll and nvngx_dlssg.dll (RTX 40 or newer).\r\n"
 ";   Applies while the game runs.\r\n"
 "frame_generator = fsr\r\n"
 "\r\n"
@@ -366,11 +389,12 @@ static void opt_path(char *out) {
     snprintf(tmp, sizeof tmp, "%s\\..\\config\\graphics.ini", exe);
     if (!_fullpath(out, tmp, MAX_PATH)) snprintf(out, MAX_PATH, "%s", tmp);
 }
+static const char *const k_upscaler[21] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
+                                           "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",      /* [witchtime] issue 190: 6 .. 10 (nvn_vk_dlss.c) */
+                                           "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance",      /* [witchtime] 11 .. 15 (nvn_vk_fsr4.c) */
+                                           "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance"};      /* [witchtime] 16 .. 20 (nvn_vk_xess.c) */
 static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOptions.upscaler; an unknown value is off */
-    static const char *const k[] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
-                                    "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",      /* [witchtime] issue 190: 6 .. 10 (nvn_vk_dlss.c) */
-                                    "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance"};      /* [witchtime] 11 .. 15 (nvn_vk_fsr4.c) */
-    for (int i = 1; i < 16; i++) if (!_stricmp(v, k[i])) return i;
+    for (int i = 1; i < 21; i++) if (!_stricmp(v, k_upscaler[i])) return i;
     return 0;
 }
 static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "test") ? 3 : 0; }      /* (on: by frame_generator, below) */      /* [witchtime] GfxOptions.frame_gen (test: WT_FRAMEGEN only, the real frame twice) */
@@ -394,9 +418,11 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     o->aniso = 0; o->texture_lod_bias = 0.0f;      /* the game's own filtering, as on the console */
     o->aspect_ratio = -1.0f; o->hud_centre = 1;      /* the phone's shape (more at the sides), the HUD in the middle 16:9 */
     o->upscaler = upscaler_of("off");              /* the scene at the screen's pixels, no FSR (FSR 3.1 was 7 ms) */
+    o->no_deband = 1;                              /* [witchtime] the console's picture; a full-screen pass at 2868x1320 */
 #endif
 #ifdef __ANDROID__
     o->scale = 0.8f; o->window_mode = 2;           /* [witchtime] as the ini written above */
+    o->no_deband = 1;                              /* [witchtime] as the ini written above: no frame rate to spare for the pass */
     o->aniso = 0; o->texture_lod_bias = 0.0f;      /* [witchtime] a phone's GPU: the game's own filtering (WT_ANISO / WT_TEXTURE_LOD_BIAS change them) */
     if (getenv("WT_ANISO")) o->aniso = atoi(getenv("WT_ANISO"));
 #endif
@@ -433,6 +459,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "latency")) g_gfx_latency = !_stricmp(val, "lowest") ? 2 : !_stricmp(val, "low") ? 1 : 0;      /* track L1 (display.c latency_mode) */
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "film_grain")) o->no_film_grain = !_stricmp(val, "off");      /* [witchtime] issue 86 */
+        else if (!_stricmp(key, "deband")) o->no_deband = !_stricmp(val, "off");      /* [witchtime] from Moon River #75 */
         else if (!_stricmp(key, "upscaler")) o->upscaler = upscaler_of(val);      /* [witchtime] issue 118 */
         else if (!_stricmp(key, "sharpness")) { float v = (float)atof(val) / 100.0f; o->sharpness = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }      /* [witchtime] issue 119 */
         else if (!_stricmp(key, "frame_generation_hud")) o->frame_gen_no_hud = !_stricmp(val, "off");      /* [witchtime] issue 119 */
@@ -510,6 +537,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     }
     if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */
         o->scale = GFX_LOW_SCALE; o->aniso = 0; o->texture_lod_bias = 0.0f; o->present = 0;
+        o->no_deband = 1;        /* [witchtime] the deband runs at the window's size, which resolution_scale does not make cheaper */
     }
     {   /* issue 156: which build wrote this log. The runtime's name comes from the release (WT_VERSION, release.yml); the file is
          * the launcher that last built the game's code here (launcher/src/platform.h BUILT_VERSION): a newer runtime than
@@ -522,15 +550,18 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         if (bf) { built[fread(built, 1, sizeof built - 1, bf)] = 0; fclose(bf); built[strcspn(built, "\r\n")] = 0; }
         printf("version: runtime %s; the game's code was last built by launcher %s\n", WT_VERSION, built[0] ? built : "(not recorded)");
     }
-    printf("graphics profile: %s\n", o->profile == 1 ? "low (weak or integrated GPU): resolution_scale=" GFX_LOW_SCALE_TEXT ", the game's own texture filtering, vsync=clock; these keys of the file are not used"
+    printf("graphics profile: %s\n", o->profile == 1 ? "low (weak or integrated GPU): resolution_scale=" GFX_LOW_SCALE_TEXT ", the game's own texture filtering, vsync=clock, deband=off; these keys of the file are not used"
                                                      : "custom (every key of graphics.ini as written; 'profile = low' is the set for a weak or integrated GPU)");
     static const char *const k_win[3] = {"windowed", "borderless", "fullscreen"}, *const k_vs[6] = {"clock", "on", "off", "mailbox", "display", "auto"};
-    printf("graphics options: %s (%s): renderer=%s window=%s %dx%d vsync=%s gpu=%s console_mode=%s resolution_scale=%.2f anisotropic_filtering=%d frame_time_overlay=%s aspect=%s%s\n", o->path,
+    printf("graphics options: %s (%s): renderer=%s window=%s %dx%d vsync=%s gpu=%s console_mode=%s resolution_scale=%.2f anisotropic_filtering=%d frame_time_overlay=%s aspect=%s deband=%s%s\n", o->path,
            written ? "written with the defaults" : f ? "read" : "NOT readable, defaults used", o->renderer ? "opengl" : "vulkan", k_win[o->window_mode], o->width, o->height, k_vs[o->present],
-           o->gpu[0] ? o->gpu : "auto", o->handheld ? "handheld" : "docked", o->scale, o->aniso, o->overlay ? "on" : "off", o->aspect_stretch ? "stretch" : "keep", unknown ? " (lines with an unknown key were ignored)" : "");
+           o->gpu[0] ? o->gpu : "auto", o->handheld ? "handheld" : "docked", o->scale, o->aniso, o->overlay ? "on" : "off", o->aspect_stretch ? "stretch" : "keep", o->no_deband ? "off" : "on", unknown ? " (lines with an unknown key were ignored)" : "");
     {   char pw[16]; static const char *const k_hdr[3] = {"auto", "off", "on"};      /* [Recomps#1] finding 147 */
         if (o->hdr_paper_white > 0) snprintf(pw, sizeof pw, "%.0f", o->hdr_paper_white); else snprintf(pw, sizeof pw, "auto");
         printf("graphics options: hdr=%s hdr_format=%s hdr_paper_white=%s hdr_gamma=%s hdr_peak=%.0f (0 = auto)\n", k_hdr[o->hdr], o->hdr_scrgb ? "scrgb" : "hdr10", pw, o->hdr_srgb ? "srgb" : "2.2", o->hdr_peak); }
+    {   static const char *const k_fg[4] = {"off", "fsr", "dlss", "test"};      /* (Moon River issue 42) a log without them could not say what was set */
+        printf("graphics options: upscaler=%s sharpness=%.0f frame_generation=%s frame_generator=%s frame_generation_hud=%s\n", k_upscaler[o->upscaler], o->sharpness * 100.0f,
+               o->frame_gen ? "on" : "off", k_fg[o->frame_gen ? o->frame_gen : o->frame_gen_kind ? o->frame_gen_kind : 1], o->frame_gen_no_hud ? "off" : "on"); }
     if (o->scale != 1.0f && o->renderer) printf("graphics options: resolution_scale=%.2f is ignored by the OpenGL renderer (Vulkan only)\n", o->scale);
     if (o->scale != 1.0f && (o->scale < 0.25f || o->scale > 3.0f)) printf("graphics options: resolution_scale=%.2f is outside 0.25 .. 3.0: the nearest of the two is used\n", o->scale);      /* PR #8 (stephenjayakar): above 1.0 allowed (nvn_vk_draw.c RS_MAX = 2.0) */
     fflush(stdout);
@@ -698,7 +729,7 @@ int gfx_option_set(const char *key, const char *val) {
     g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
     g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.overlay = t.overlay; g_opt.volume = t.volume;
     g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.hud_centre = t.hud_centre;
-    g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
+    g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak;      /* [witchtime] nvn_vk_draw.c reads them at every present */
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);

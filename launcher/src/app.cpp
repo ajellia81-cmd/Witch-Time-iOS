@@ -5,6 +5,7 @@
 #include "update.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <mutex>
+#include <thread>
 #include <sys/stat.h>
 
 namespace {
@@ -67,6 +70,13 @@ struct SettingDef {
 	const char *dflt = nullptr;                                 // the reader's value when the key is not in the file; else the first option
 	const char *file = "/graphics.ini", *section = "";
 };
+#if defined(_WIN32)
+#define UPSCALER_NOTE "DLSS, FSR 4 and XeSS need their files (below)"
+#elif defined(__linux__) && defined(__x86_64__)
+#define UPSCALER_NOTE "DLSS: file below; FSR 4 and XeSS: Windows"
+#else
+#define UPSCALER_NOTE "DLSS: Windows/Linux PCs; FSR 4, XeSS: Windows"
+#endif
 // The names and values of the game's own PC settings panel (runtime/pcmenu.c), so the two read alike. A note has to fit
 // its row beside the value: about 45 letters.
 const std::vector<SettingDef>& setting_defs()
@@ -85,6 +95,7 @@ const std::vector<SettingDef>& setting_defs()
 			1, "1.0"},
 		{"model_lod", "Model detail", "Highest keeps the finest detail at any distance", {{"game", "Game"}, {"highest", "Highest"}}, 1},
 		{"film_grain", "Film grain", "The game's moving noise; the vignette stays", {{"on", "On"}, {"off", "Off"}}, 1},
+		{"deband", "Debanding", "Smooths the color bands of dark skies and fog", {{"on", "On"}, {"off", "Off"}}, 1},
 		{"hdr", "HDR", "Auto follows the desktop's HDR", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
 		{"hdr_paper_white", "HDR white", "White with HDR on; Auto is the desktop's",
 			{{"auto", "Auto"}, {"100", "100 nits"}, {"150", "150 nits"}, {"200", "200 nits"}, {"250", "250 nits"}, {"300", "300 nits"}, {"400", "400 nits"}}, 1},
@@ -93,13 +104,14 @@ const std::vector<SettingDef>& setting_defs()
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
 		{"aspect_ratio", "Aspect ratio", "Unlocked takes the window's shape; next start", {{"16:9", "Fixed"}, {"auto", "Unlocked"}}, 1},
 		{"hud_area", "HUD layout", "Wider than 16:9: at the edges, or centred", {{"screen", "Full Screen"}, {"16:9", "Centered"}}, 1},
-		{"upscaler", "Upscaling", "DLSS and FSR 4 need your own DLLs",
+		{"upscaler", "Upscaling", UPSCALER_NOTE,
 			{{"off", "Off"}, {"fsr3", "FSR 3 Native AA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"}, {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_ultra_performance", "FSR 3 Ultra Performance"},
 			 {"dlaa", "DLAA"}, {"dlss_quality", "DLSS Quality"}, {"dlss_balanced", "DLSS Balanced"}, {"dlss_performance", "DLSS Performance"}, {"dlss_ultra_performance", "DLSS Ultra Performance"},
-			 {"fsr4", "FSR 4 Native AA"}, {"fsr4_quality", "FSR 4 Quality"}, {"fsr4_balanced", "FSR 4 Balanced"}, {"fsr4_performance", "FSR 4 Performance"}, {"fsr4_ultra_performance", "FSR 4 Ultra Performance"}}, 2},
+			 {"fsr4", "FSR 4 Native AA"}, {"fsr4_quality", "FSR 4 Quality"}, {"fsr4_balanced", "FSR 4 Balanced"}, {"fsr4_performance", "FSR 4 Performance"}, {"fsr4_ultra_performance", "FSR 4 Ultra Performance"},
+			 {"xess", "XeSS Native AA"}, {"xess_quality", "XeSS Quality"}, {"xess_balanced", "XeSS Balanced"}, {"xess_performance", "XeSS Performance"}, {"xess_ultra_performance", "XeSS Ultra Performance"}}, 2},
 		{"sharpness", "Sharpness", "After the upscaler; needs Upscaling on",
 			{{"0", "Off"}, {"20", "20 %"}, {"40", "40 %"}, {"60", "60 %"}, {"80", "80 %"}, {"100", "100 %"}}, 2},
-		{"frame_generation", "Frame generation", "Needs Upscaling on and your own DLLs", {{"off", "Off"}, {"on", "On"}}, 2},
+		{"frame_generation", "Frame generation", "Needs Upscaling on, and DLSS or FSR 4 files", {{"off", "Off"}, {"on", "On"}}, 2},
 		{"frame_generator", "Frame generation: type", "AMD's FSR, or NVIDIA's DLSS (RTX 40 or newer)", {{"fsr", "FSR"}, {"dlss", "DLSS"}}, 2},
 		{"frame_generation_hud", "Frame generation: HUD", "On keeps the HUD sharp on generated pictures", {{"on", "On"}, {"off", "Off"}}, 2},
 		{"button_prompts", "Button prompts", "Auto follows what you use",
@@ -107,6 +119,10 @@ const std::vector<SettingDef>& setting_defs()
 		{"swap_confirm", "Swap Confirm", "Menus only: B confirms, A goes back", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"layout", "Face buttons", "By position (Switch) or by printed letter",
 			{{"auto", "Auto"}, {"positional", "Position"}, {"labels", "Printed letter"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"deadzone", "Stick dead zone", "Raise it if a stick drifts on its own",
+			{{"0.00", "0 %"}, {"0.05", "5 %"}, {"0.10", "10 %"}, {"0.15", "15 %"}, {"0.20", "20 %"},
+			 {"0.25", "25 %"}, {"0.30", "30 %"}, {"0.35", "35 %"}, {"0.40", "40 %"}, {"0.45", "45 %"}, {"0.50", "50 %"}},
+			3, "0.10", "/controllers.ini", "general"},
 		{"mouse_spin", "Mouse spin", "Circle the mouse for spins and Bullet Climax",
 			{{"on", "On"}, {"off", "Off"}}, 3, nullptr, "/controllers.ini", "keyboard"},
 		{"language", "Language", "Auto follows your system language; next start",
@@ -211,6 +227,35 @@ const char* start_error(const std::string& repo)
 	return build_command(repo, "setup").empty() ? NO_BUILD_TOOL : "The build tool cannot be started.";
 }
 
+// The vendors' upscaler files: wtbuild runtimes downloads them, once the player pressed Get DLSS / Get FSR 4 / Get XeSS under
+// the licence the Upscaling tab names, in the background; one download at a time. gen counts its changes for tick().
+struct VendorFetch {
+	std::mutex m;
+	bool busy = false;
+	int gen = 0;
+	std::string said;      // the last download's last line: what it did, or why not
+};
+VendorFetch& vendor_fetch()
+{
+	static VendorFetch* v = new VendorFetch;   // never freed: a download still running at exit finds it
+	return *v;
+}
+#if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
+// the file the game looks for beside witch-time(.exe), in its pinned version or the player's own (runtime/nvn_vk_dlss.c)
+bool has_dlss(const std::string& root)
+{
+#ifdef _WIN32
+	return file_exists(root + "/nvngx_dlss.dll");    // (frame generation's nvngx_dlssg.dll is optional: the game's log says when it is missing)
+#else
+	std::error_code ec;
+	for (const auto& e : std::filesystem::directory_iterator(root, ec))
+		if (e.path().filename().string().rfind("libnvidia-ngx-dlss.so", 0) == 0)
+			return true;
+	return false;
+#endif
+}
+#endif
+
 bool is_pkg_path(const std::string& p)
 {
 	if (p.size() < 4)
@@ -224,9 +269,81 @@ bool is_pkg_path(const std::string& p)
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------- start and loop
+App::~App()
+{
+	release_window();
+	if (window)
+	{
+		SDL_DestroyWindow(window);
+		window = nullptr;
+	}
+	close_log();
+}
+
+// written fresh at every start: the Windows launcher has no console, so a start that stops leaves its reason here
+void App::open_log()
+{
+	std::error_code ec;
+	std::filesystem::create_directories(paths.logs, ec);
+	log_path = paths.logs + "/launcher.log";
+	log_file = std::fopen(log_path.c_str(), "wb");
+	const int v = SDL_GetVersion();
+	log_line("witch-time: %s (SDL %d.%d.%d)", WT_VERSION, SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v));
+	log_line("witch-time: repo=%s data=%s", paths.repo.c_str(), paths.data.c_str());
+}
+
+void App::close_log()
+{
+	if (system)
+		system->log_file = nullptr;
+	if (log_file)
+	{
+		std::fclose(log_file);
+		log_file = nullptr;
+	}
+}
+
+void App::log_line(const char* fmt, ...)
+{
+	char buf[1024];
+	va_list ap;
+	va_start(ap, fmt);
+	std::vsnprintf(buf, sizeof buf, fmt, ap);
+	va_end(ap);
+	if (log_file)
+	{
+		std::fprintf(log_file, "%s\n", buf);
+		std::fflush(log_file);
+	}
+}
+
+// a start that cannot go on: stderr, the log, and on Windows a message box naming the log (WITCHTIME_NO_DIALOG: none)
+void App::fail(const std::string& message)
+{
+	std::fprintf(stderr, "witch-time: %s\n", message.c_str());
+	log_line("witch-time: ERROR: %s", message.c_str());
+	release_window();
+	if (window)
+	{
+		SDL_DestroyWindow(window);
+		window = nullptr;
+	}
+	close_log();
+#ifdef _WIN32
+	if (!std::getenv("WITCHTIME_NO_DIALOG"))
+	{
+		std::string body = message;
+		if (!log_path.empty())
+			body += "\n\nLog: " + log_path;
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Witch Time", body.c_str(), nullptr);
+	}
+#endif
+}
+
 bool App::init(int argc, char** argv)
 {
 	paths = Paths::find(argc, argv);
+	open_log();
 	for (int i = 1; i < argc; i++)
 		if (!std::strcmp(argv[i], "--returned") && i + 1 < argc)
 			returned_code = std::atoi(argv[i + 1]);
@@ -241,11 +358,16 @@ bool App::init(int argc, char** argv)
 	SDL_SetAppMetadata("Witch Time", nullptr, "witchtime");
 	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS))
 	{
-		std::fprintf(stderr, "witch-time: SDL cannot start: %s\n", SDL_GetError());
+		fail(std::string("SDL cannot start: ") + SDL_GetError());
 		return false;
 	}
+	const char* vdrv = SDL_GetCurrentVideoDriver();
+	log_line("witch-time: video driver=%s", vdrv ? vdrv : "(none)");
 	if (!create_window() || !create_ui())
+	{
+		SDL_Quit();
 		return false;
+	}
 	SetupState st = SetupState::read(paths.build);
 	dump = st.dump;
 	update_pkg = st.update;
@@ -262,6 +384,8 @@ bool App::init(int argc, char** argv)
 		tab = std::atoi(t) % 5, model.DirtyVariable("tab");   // (the model was made with section 0)
 	if (const char* s = std::getenv("WITCHTIME_SCREEN"))    // test aid: start on another screen (setup, build, mods, settings)
 		go(s);
+	SDL_ShowWindow(window);
+	rescale();
 	return true;
 }
 
@@ -283,38 +407,60 @@ bool App::create_window()
 	// macOS: the screens are drawn with Metal (SDL's GPU API has no Vulkan there), and the game makes a window of its own
 	const SDL_WindowFlags api = SDL_WINDOW_METAL;
 	const SDL_GPUShaderFormat shaders = SDL_GPU_SHADERFORMAT_MSL;
+	const char* api_name = "Metal";
 #else
 	const SDL_WindowFlags api = SDL_WINDOW_VULKAN;
 	const SDL_GPUShaderFormat shaders = SDL_GPU_SHADERFORMAT_SPIRV;
+	const char* api_name = "Vulkan";
 #endif
-	window = SDL_CreateWindow("Witch Time", w, h, api | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+	// hidden until the GPU device and the screens are ready: a start that stops never flashes an empty window
+	window = SDL_CreateWindow("Witch Time", w, h, api | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
 	if (!window)
 	{
-		std::fprintf(stderr, "witch-time: no window: %s\n", SDL_GetError());
+		fail(std::string("no window: ") + SDL_GetError());
 		return false;
 	}
 	SDL_SetWindowMinimumSize(window, 640, 400);
 	gpu = SDL_CreateGPUDevice(shaders, false, nullptr);
-	if (!gpu || !SDL_ClaimWindowForGPUDevice(gpu, window))
+	if (!gpu)
 	{
-		std::fprintf(stderr, "witch-time: no Vulkan device for the launcher's screens: %s\n", SDL_GetError());
+		fail(std::string("no ") + api_name + " device for the launcher's screens: " + SDL_GetError() +
+			"\n\nMake sure your graphics driver is up to date and supports " + api_name + ".");
 		return false;
 	}
+	const char* gdrv = SDL_GetGPUDeviceDriver(gpu);
+	log_line("witch-time: GPU driver=%s", gdrv ? gdrv : "(none)");
+	if (!SDL_ClaimWindowForGPUDevice(gpu, window))
+	{
+		fail(std::string("cannot attach the launcher window to ") + api_name + ": " + SDL_GetError() +
+			"\n\nMake sure your graphics driver is up to date and supports " + api_name + ".");
+		return false;
+	}
+	gpu_claimed = true;
 	// mailbox when there is one, as the game does (runtime/nvn_vk.c): KWin 6.8 gave a FIFO window 20 frames a second
-	// (vkcube too). Mailbox does not wait for the display, so run() keeps the frames to its refresh
-	if (SDL_WindowSupportsGPUPresentMode(gpu, window, SDL_GPU_PRESENTMODE_MAILBOX))
+	// (vkcube too). Mailbox does not wait for the display, so run() keeps the frames to its refresh. SDL keeps the mode
+	// for the swapchain it makes again when the hidden window is shown or resized
+	const bool mailbox = SDL_WindowSupportsGPUPresentMode(gpu, window, SDL_GPU_PRESENTMODE_MAILBOX) &&
 		SDL_SetGPUSwapchainParameters(gpu, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_MAILBOX);
+	log_line("witch-time: present mode=%s", mailbox ? "mailbox" : "vsync");
 	return true;
 }
 
 bool App::create_ui()
 {
-	render = std::make_unique<UiRender>(gpu, window);
-	system = std::make_unique<SlowSystem>(window);
+	// the system interface first: the renderer's shader and pipeline errors then reach launcher.log
+	system = std::make_unique<SlowSystem>(window, log_file);
 	Rml::SetSystemInterface(system.get());
+	render = std::make_unique<UiRender>(gpu, window);
+	if (!system->last_error.empty())
+	{
+		fail("the launcher's renderer cannot start: " + system->last_error);
+		return false;
+	}
 	Rml::SetRenderInterface(render.get());
 	Rml::SetTextInputHandler(&ime);
 	Rml::Initialise();
+	rml_inited = true;
 	// by file, with the family named here: the files of one family do not all carry the same family name
 	struct Font { const char *file, *family; Rml::Style::FontStyle style; int weight; };
 	const Font fonts[] = {
@@ -330,6 +476,7 @@ bool App::create_ui()
 		if (!bytes)
 		{
 			std::fprintf(stderr, "witch-time: font %s missing\n", f.file);
+			log_line("witch-time: font %s missing", f.file);
 			continue;
 		}
 		font_data.emplace_back(static_cast<Rml::byte*>(bytes), static_cast<Rml::byte*>(bytes) + size);   // RmlUi keeps using it
@@ -338,14 +485,19 @@ bool App::create_ui()
 	}
 	int pw = 0, ph = 0;
 	SDL_GetWindowSizeInPixels(window, &pw, &ph);
-	ctx = Rml::CreateContext("main", {pw, ph});
+	if (pw <= 0 || ph <= 0)                      // a hidden window may have no pixels yet
+		SDL_GetWindowSize(window, &pw, &ph);
+	ctx = Rml::CreateContext("main", {std::max(pw, 1), std::max(ph, 1)});
 	if (!ctx)
+	{
+		fail("cannot create the launcher's RmlUi context");
 		return false;
+	}
 	bind_model();
 	Rml::ElementDocument* doc = ctx->LoadDocument(paths.ui + "/launcher.rml");
 	if (!doc)
 	{
-		std::fprintf(stderr, "witch-time: cannot load %s/launcher.rml\n", paths.ui.c_str());
+		fail("cannot load " + paths.ui + "/launcher.rml");
 		return false;
 	}
 	doc->Show();
@@ -407,7 +559,6 @@ void App::bind_model()
 	c.Bind("hour_deg", &hour_deg);
 	c.Bind("minute_deg", &minute_deg);
 	c.Bind("status_bad", &status_bad);
-	c.Bind("status_title", &status_title);
 	c.Bind("status_line", &status_line);
 	c.Bind("footer_info", &footer_info);
 	c.Bind("update_tag", &update_tag);
@@ -447,6 +598,12 @@ void App::bind_model()
 	c.Bind("tex_switch", &tex_switch);
 	c.Bind("tex_remove", &tex_remove);
 	c.Bind("shortcut_note", &shortcut_note);
+	c.Bind("vendor_note", &vendor_note);
+	c.Bind("vendor_why", &vendor_why);
+	c.Bind("get_dlss", &get_dlss);
+	c.Bind("get_fsr4", &get_fsr4);
+	c.Bind("get_xess", &get_xess);
+	c.Bind("vendor_row", &vendor_row);
 	// footer hints: by the label on the button, as confirm and back in handle() go
 	c.BindFunc("glyph_ok", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=enter&c=26222f" : prompts == 2 ? "gen:glyph?n=cross&c=26222f" : "gen:glyph?n=a&c=26222f"); });
 	c.BindFunc("glyph_back", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=esc&c=26222f" : prompts == 2 ? "gen:glyph?n=circle&c=26222f" : "gen:glyph?n=b&c=26222f"); });
@@ -489,6 +646,9 @@ void App::bind_model()
 	c.BindEventCallback("convert_textures", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { convert_textures(); });
 	c.BindEventCallback("switch_textures", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { switch_textures(); });
 	c.BindEventCallback("remove_textures", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { remove_textures(); });
+	c.BindEventCallback("get_dlss", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { get_runtimes("nvidia"); });
+	c.BindEventCallback("get_fsr4", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { get_runtimes("amd"); });
+	c.BindEventCallback("get_xess", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { get_runtimes("intel"); });
 	c.BindEventCallback("create_shortcut", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
 		// the release's own witch-time(.exe) at the top, which an update keeps in place; a checkout without one: this program
 		std::string top = paths.repo + "/witch-time" WT_EXE, said;
@@ -564,7 +724,12 @@ int App::run()
 	if (runner.running())
 		runner.stop();                       // the build resumes from this step next time
 	release_window();
-	SDL_DestroyWindow(window);
+	if (window)
+	{
+		SDL_DestroyWindow(window);
+		window = nullptr;
+	}
+	close_log();
 	SDL_Quit();
 	std::string tag, message;
 	if (update::state(tag, message) == update::State::done)
@@ -598,11 +763,18 @@ void App::draw()
 	}
 	SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(gpu);
 	if (!cmd)
+	{
+		if (!draw_err_logged)
+			draw_err_logged = true, log_line("witch-time: SDL_AcquireGPUCommandBuffer failed: %s", SDL_GetError());
 		return;
+	}
 	SDL_GPUTexture* target = nullptr;
 	Uint32 w = 0, h = 0;
-	if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &target, &w, &h) || !target)
-	{
+	const bool ok = SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &target, &w, &h);
+	if (!ok || !target)
+	{                                            // no target alone is no error: the window is hidden or minimised
+		if (!ok && !draw_err_logged)
+			draw_err_logged = true, log_line("witch-time: SDL_WaitAndAcquireGPUSwapchainTexture failed: %s", SDL_GetError());
 		SDL_CancelGPUCommandBuffer(cmd);
 		return;
 	}
@@ -611,7 +783,8 @@ void App::draw()
 	clear.clear_color = {238 / 255.f, 237 / 255.f, 242 / 255.f, 1};   // pearl, the screens' ground
 	clear.load_op = SDL_GPU_LOADOP_CLEAR;
 	clear.store_op = SDL_GPU_STOREOP_STORE;
-	SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &clear, 1, nullptr));
+	if (SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &clear, 1, nullptr))
+		SDL_EndGPURenderPass(pass);
 	render->BeginFrame(cmd, target, w, h);
 	ctx->Render();
 	render->EndFrame();
@@ -622,6 +795,8 @@ void App::rescale()
 {
 	int pw = 0, ph = 0;
 	SDL_GetWindowSizeInPixels(window, &pw, &ph);
+	if (pw <= 0 || ph <= 0)
+		return;
 	ctx->SetDimensions({pw, ph});
 	// the screens are laid out for 1280 x 800 dp and grow and shrink with the window, as a game's menus do
 	ctx->SetDensityIndependentPixelRatio(std::max(0.25f, std::min(pw / LAYOUT_W, ph / LAYOUT_H)));
@@ -973,68 +1148,57 @@ void App::refresh_title()
 		struct stat st;
 		char when[64] = "";
 		if (stat((paths.build + "/" + GAME_LIB).c_str(), &st) == 0)
-			std::strftime(when, sizeof when, "%e %b", std::localtime(&st.st_mtime));
+			if (const std::tm* tm = std::localtime(&st.st_mtime))
+				std::strftime(when, sizeof when, "%e %b", tm);
 		when_built = when[0] == ' ' ? when + 1 : when;
 	}
 	if (us == update::State::working)
 	{
-		status_title = "UPDATING";
 		status_line = message;
 	}
 	else if (us == update::State::failed)
 	{
 		status_bad = true;
-		status_title = "UPDATE FAILED";
 		status_line = message;
 	}
 	else if (runner.running() && (job == Job::build || (job == Job::textures && !stale)))
 	{
-		status_title = job == Job::build ? "BUILDING" : "CONVERTING";
 		status_line = job == Job::textures ? "Converting textures. Play stops it and starts the game."
 			: built ? "Building. Play shows how far it is." : "Building. Close the window any time; it resumes.";
 	}
 	else if (stale)
 	{
-		status_title = "UPDATED";
 		status_line = "Now " WT_VERSION ". Rebuild before you play.";
 	}
 	else if (returned_code > 0)
 	{
 		status_bad = true;
-		status_title = "THE GAME STOPPED";
 		status_line = "The game stopped with exit code " + std::to_string(returned_code) + ". Its log is in build/run.";
 	}
 	else if (built && us == update::State::available)
 	{
-		status_title = "UPDATE AVAILABLE";
 		status_line = tag + " is out. Update installs it; Play starts this version.";
 	}
 	else if (built)
 	{
-		status_title = returned_code == 0 ? "WELCOME BACK" : "READY";
-		status_line = returned_code == 0 ? "Welcome back." : "Ready to play.";
+		status_line = "Ready to play.";
 	}
 	else
 	{
-		status_title = "NOT BUILT YET";
 		status_line = "Set up the build to play.";
 	}
-	const char* driver = gpu ? SDL_GetGPUDeviceDriver(gpu) : nullptr;
 	int mods_on = 0;
 	const SetupState st = SetupState::read(paths.build);
 	std::string mods_err;
 	for (const ModEntry& m : list_mods(paths, st.mods_dir.empty() ? paths.mods : st.mods_dir, mods_err))
 		mods_on += m.on;
-	footer_info = std::string(WT_VERSION " · ") + (driver && !std::strcmp(driver, "vulkan") ? "Vulkan" : driver ? driver : "") +
-		(pads.empty() ? " · Keyboard and mouse" : " · Controller connected");
+	footer_info = std::string(WT_VERSION) + (pads.empty() ? " · Keyboard and mouse" : " · Controller connected");
 	if (built)
 	{
-		footer_info += " · Built " + when_built + " from your dump";
+		footer_info += " · Built " + when_built;
 		if (mods_on)
 			footer_info += ", " + std::to_string(mods_on) + (mods_on == 1 ? " mod on" : " mods on");
 	}
-	if (!update_tag.empty() && us == update::State::available)
-		footer_info += " · Update " + update_tag + " available";
 	version = WT_VERSION;
 	// the staircase of bars
 	menu.clear();
@@ -1055,7 +1219,6 @@ void App::refresh_title()
 	model.DirtyVariable("built");
 	model.DirtyVariable("stale");
 	model.DirtyVariable("status_bad");
-	model.DirtyVariable("status_title");
 	model.DirtyVariable("status_line");
 	model.DirtyVariable("footer_info");
 	model.DirtyVariable("update_tag");
@@ -1220,7 +1383,17 @@ void App::refresh_settings(int bumped)
 		std::string v = read_setting(paths.config, d);
 		int i = option_index(d, v);
 		const int b = n < 64 ? bump_count[n] : 0;   // the value nudges the way it went; two names a direction, so a second change the same way starts it again
-		settings.push_back({d.name, d.note, i >= 0 ? d.options[size_t(i)].second : v, int(n),
+		std::string shown = i >= 0 ? d.options[size_t(i)].second : v;
+		if (i < 0 && !std::strcmp(d.key, "frame_rate"))
+		{                                            // a rate typed into graphics.ini, as the game reads it (gfx_options.c: 30 .. 960)
+			char* e = nullptr;
+			long fps = std::strtol(v.c_str(), &e, 10);
+			if (e != v.c_str() && !*e)
+				shown = std::to_string(std::clamp(fps, 30L, 960L)) + " fps";
+		}
+		if (i >= 0 && !std::strcmp(d.key, "resolution_scale") && ini_get(paths.config + "/graphics.ini", "", "console_mode", "docked") == "handheld")
+			shown = std::to_string(int(std::atof(v.c_str()) * 496 + 0.5)) + "p";   // the names are docked heights; handheld scenes are 496 high
+		settings.push_back({d.name, d.note, shown, int(n),
 			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b"), setting_off(paths.config, d)});
 	}
 	// the staircase: every row steps right by the diagonal's own slope (22 degrees over a 50 dp row), so the slivers at the
@@ -1257,11 +1430,86 @@ void App::refresh_settings(int bumped)
 	else
 		std::snprintf(note, sizeof note, "Normally made after a build. Takes about 16 GB of disk (%.0f GB free), 16 minutes on 4 cores, roughly 33 on a Steam Deck. Less CPU work while playing, a sharper picture.", room / 1e9);
 	tex_note = note;
-	tex_action = !built || complete || room + used < need ? "" : used > 0 ? "CONTINUE" : "CONVERT";
+	tex_action = !built || complete || room + used < need ? "" : used > 0 ? "Continue" : "Convert";
 	tex_remove = used > 0;
 	tex_switch = !complete ? "" : on ? "Turn off" : "Turn on";
 	for (const char* v : {"tex_note", "tex_action", "tex_remove", "tex_switch"})
 		model.DirtyVariable(v);
+
+	// DLSS on Windows and Linux, FSR 4 and XeSS on Windows (wtbuild runtimes has their files)
+	VendorFetch& vf = vendor_fetch();
+	int gen;    // taken before the files are looked at: a download ending after that is shown at the next tick
+	{
+		std::lock_guard<std::mutex> l(vf.m);
+		gen = vf.gen;
+	}
+#if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
+	vendor_row = true;
+	const bool dlss = has_dlss(paths.repo);
+#else
+	const bool dlss = true;
+#endif
+#ifdef _WIN32
+	// (frame generation's amd_fidelityfx_framegeneration_vk.dll is optional, as nvngx_dlssg.dll is for DLSS)
+	const bool fsr4 = file_exists(paths.repo + "/amd_fidelityfx_loader_vk.dll") && file_exists(paths.repo + "/amd_fidelityfx_upscaler_vk.dll");
+	const bool xess = file_exists(paths.repo + "/libxess.dll");
+	std::string ready_s;
+	for (const auto& h : {std::make_pair(dlss, "DLSS"), std::make_pair(fsr4, "FSR 4"), std::make_pair(xess, "XeSS")})
+		if (h.first)
+			ready_s += (ready_s.empty() ? "" : ", ") + std::string(h.second);
+	ready_s = ready_s.empty() ? "Not downloaded" : ready_s + (dlss && fsr4 && xess ? ": all ready" : " ready, the rest not downloaded");
+	const char* ready = ready_s.c_str();
+#else
+	const bool fsr4 = true, xess = true;
+	const char* ready = dlss ? "DLSS is ready" : "Not downloaded";
+#endif
+	std::lock_guard<std::mutex> l(vf.m);
+	vendor_seen = gen;
+	get_dlss = !vf.busy && !dlss;
+	get_fsr4 = !vf.busy && !fsr4;
+	get_xess = !vf.busy && !xess;
+	const bool failed = !vf.busy && !vf.said.empty() && (!dlss || !fsr4 || !xess);
+	vendor_why = failed ? vf.said : "";        // the whole reason, in the lead block that wraps; the row's note is one line
+	vendor_note = vf.busy ? "Downloading…" : failed ? "Not downloaded: the reason is on the left" : ready;
+	for (const char* v : {"vendor_note", "vendor_why", "get_dlss", "get_fsr4", "get_xess", "vendor_row"})
+		model.DirtyVariable(v);
+}
+
+// Get DLSS / Get FSR 4 / Get XeSS: the player accepted that vendor's licence (the Upscaling tab names it beside the button)
+void App::get_runtimes(const char* vendor)
+{
+	std::vector<std::string> argv = build_command(paths.repo, "runtimes");
+	VendorFetch& vf = vendor_fetch();
+	{
+		std::lock_guard<std::mutex> l(vf.m);
+		if (vf.busy)
+			return;
+		vf.gen++;
+		vf.said = argv.empty() ? NO_BUILD_TOOL : "";
+		vf.busy = !argv.empty();
+	}
+	if (argv.empty())
+	{
+		refresh_settings();    // (after the lock: it takes it too)
+		return;
+	}
+	argv.insert(argv.end(), {"--accept-licenses", vendor});
+	std::thread([argv, repo = paths.repo] {
+		int code = -1;
+		std::string out = run_capture(argv, repo, &code);
+		out.erase(out.find_last_not_of("\r\n") + 1);
+		std::string last = out.substr(out.find_last_of('\n') + 1);    // npos + 1 = 0: the whole of a one-line answer
+		if (last.rfind("runtimes: ", 0) == 0)
+			last = last.substr(10);
+		VendorFetch& f = vendor_fetch();
+		std::lock_guard<std::mutex> l(f.m);
+		f.busy = false;
+		// exit 0 with "left as it is" (tools/wtbuild/src/runtimes.rs fetch_vendor): the player's own copy stays, and the row says why nothing came
+		f.said = code ? (last.empty() ? "The download did not start" : last) : last.find("left as it is") != std::string::npos ? last : "";
+		f.gen++;
+	}).detach();
+	refresh_settings();
+	sound(0);
 }
 
 void App::set_tab(int t)
@@ -1560,6 +1808,16 @@ void App::tick_clock()
 void App::tick()
 {
 	tick_clock();
+	if (screen == "settings")
+	{
+		int gen;
+		{
+			std::lock_guard<std::mutex> l(vendor_fetch().m);
+			gen = vendor_fetch().gen;
+		}
+		if (gen != vendor_seen)
+			refresh_settings();
+	}
 	if (leaving && system->GetElapsedTime() - leave_at >= 0.22)
 		go_now(next_screen);
 	{
@@ -1694,19 +1952,35 @@ void App::tick()
 	refresh_build();
 }
 
+// also after a start that stopped part way (fail, ~App): each piece only if init got that far
 void App::release_window()
 {
-	if (!gpu)
-		return;
-	SDL_StopTextInput(window);
+	if (window)
+		SDL_StopTextInput(window);
 	ctx = nullptr;
-	Rml::Shutdown();
-	render->Shutdown();
-	render.reset();
-	system.reset();
-	SDL_ReleaseWindowFromGPUDevice(gpu, window);
-	SDL_DestroyGPUDevice(gpu);
-	gpu = nullptr;
+	if (rml_inited)
+	{
+		Rml::Shutdown();
+		rml_inited = false;
+	}
+	if (render)
+	{
+		render->Shutdown();
+		render.reset();
+	}
+	if (system)
+	{
+		Rml::SetSystemInterface(nullptr);
+		system.reset();
+	}
+	if (gpu)
+	{
+		if (gpu_claimed && window)
+			SDL_ReleaseWindowFromGPUDevice(gpu, window);
+		gpu_claimed = false;
+		SDL_DestroyGPUDevice(gpu);
+		gpu = nullptr;
+	}
 	for (SDL_Gamepad* p : pads)
 		SDL_CloseGamepad(p);
 	pads.clear();
@@ -1735,8 +2009,8 @@ void App::play()
 	{
 		play_only = false;                       // the launcher stays until the game matches it
 		go("build");
-		build_error = runner.running() ? "This game was built by an older version. Stop the texture conversion, then press REBUILD."
-			: "This game was built by an older version. Press REBUILD to update it.";
+		build_error = runner.running() ? "This game was built by an older version. Stop the texture conversion, then press Rebuild."
+			: "This game was built by an older version. Press Rebuild to update it.";
 		model.DirtyVariable("build_error");
 		return;
 	}
@@ -1751,9 +2025,8 @@ void App::play()
 		play_only = false;                       // nothing to play: the launcher stays, and says why
 		go_now("title");                         // (go() would open the title after this, and its refresh_title wipe the reason)
 		status_bad = true;
-		status_title = "NOT READY";
 		status_line = g.error;
-		for (const char* v : {"status_bad", "status_title", "status_line"})
+		for (const char* v : {"status_bad", "status_line"})
 			model.DirtyVariable(v);
 		return;
 	}
@@ -1761,6 +2034,7 @@ void App::play()
 	if (g.in_process)
 	{
 		release_window();
+		close_log();
 		run_in_process(g, paths, window, !play_only);    // does not come back
 	}
 	returned_code = run_child(paths, window, program);
@@ -1855,6 +2129,7 @@ int prepare_main(int argc, char** argv)
 		output();                                // wtbuild's reason, after its FAILED line
 		return runner.exit_code ? runner.exit_code : 1;
 	}
+	const bool runtimes_failed = runner.runtimes_failed;   // (the textures run below clears it)
 	std::ofstream(paths.build + "/" BUILT_VERSION, std::ios::binary) << WT_VERSION;
 #ifndef __APPLE__                                // Apple's GPUs read the game's ASTC textures as they are
 	std::error_code ec;
@@ -1873,6 +2148,6 @@ int prepare_main(int argc, char** argv)
 			output();
 	}
 #endif
-	say(1, "Ready to play", true);
+	say(1, runtimes_failed ? "Ready to play, but the upscaler files you ticked did not download (the game runs FSR 3.1). Prepare again to retry." : "Ready to play", true);
 	return 0;
 }

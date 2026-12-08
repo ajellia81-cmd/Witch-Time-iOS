@@ -46,6 +46,9 @@ int nnpad_menu_swapped(void) { return !strcmp(g_menu_swap, "on"); }
 static const char *g_layout = "auto";
 const char *nnpad_layout_setting(void) { return g_layout; }
 int nnpad_layout_set(const char *val) { g_layout = val; return 1; }
+static const char *g_deadzone = "0.10";
+const char *nnpad_deadzone_setting(void) { return g_deadzone; }
+int nnpad_deadzone_set(const char *val) { g_deadzone = val; return 1; }
 const char *nnpad_mouse_spin_setting(void) { return g_mouse_spin; }
 int nnpad_mouse_spin_set(const char *val) { g_mouse_spin = val; return 1; }
 int nnpad_button_prompts(void) { return 3; }
@@ -60,7 +63,7 @@ uint32_t nnhid_menu_pad(void) { return g_pad; }
 int display_mouse_pixels(int *x, int *y) { *x = *y = -1; return 0; }
 SHORT GetAsyncKeyState(int vk) { (void)vk; return 0; }
 
-static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[16384]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
+static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); fseek(f, 0, SEEK_END); long z = ftell(f); fseek(f, 0, SEEK_SET); char *b = malloc((size_t)z + 1); size_t n = fread(b, 1, (size_t)z, f); fclose(f); b[n] = 0; return b; }      /* whole: graphics.ini is past 16 KB */
 static void spit(const char *path, const char *s) { FILE *f = fopen(path, "wb"); fputs(s, f); fclose(f); }
 static void save_bmp(const char *path, const uint8_t *px, int w, int h) {
     FILE *f = fopen(path, "wb");
@@ -145,6 +148,7 @@ int main(int argc, char **argv) {
     g_type[1] = 2;                                         /* Viola on the game's Type C */
     menu_open("test", 0, 0);                              /* (its thread runs on with the stubs' idle input) */
     assert(g_cur[4] == 7 && !strcmp(val_name(4), "1440p"));
+    { GfxOptions *go = (GfxOptions *)gfx_options(); go->handheld = 1; assert(!strcmp(val_name(4), "794p")); go->handheld = 0; }      /* 1.6 of handheld's 496 */
     assert(gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f);      /* fixed: the file's anisotropic_filtering = 8 is not used */
     assert(!gfx_options()->model_lod_high && g_cur[5] == 0);
     change(5, 1, 0); assert(gfx_options()->model_lod_high && game_model_lod == 2 && !row_restart(5));
@@ -154,15 +158,24 @@ int main(int argc, char **argv) {
     change(6, 1, 0); assert(gfx_options()->no_film_grain && !row_restart(6));
     assert(gfx_ini_get("film_grain", buf, sizeof buf) && !strcmp(buf, "off"));
     change(6, -1, 0); assert(!gfx_options()->no_film_grain);
+    {   int db = row_of("deband");      /* from Moon River #75: not in the file: on (off on Android) */
+        assert(db >= 0 && !gfx_options()->no_deband && g_cur[db] == 0);
+        change(db, 1, 0); assert(gfx_options()->no_deband && !row_restart(db));
+        assert(gfx_ini_get("deband", buf, sizeof buf) && !strcmp(buf, "off"));
+        change(db, -1, 0); assert(!gfx_options()->no_deband);
+    }
     assert(!gfx_options()->upscaler && g_cur[7] == 0);      /* issue 118: not in the file: off */
     pcmenu_take_work(); change(7, 1, 0); assert(gfx_options()->upscaler == 1 && row_restart(7) && !(g_work & 4));      /* applies when the panel closes */
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3"));
     change(7, 1, 0); change(7, 1, 0); change(7, 1, 0); change(7, 1, 0); assert(gfx_options()->upscaler == 5 && !strcmp(val_name(7), "FSR 3 Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3_ultra_performance"));
-    for (int i = 0; i < 10; i++) change(7, 1, 0);      /* DLSS (6 .. 10), then FSR 4 (11 .. 15): the last of the 16 values */
+    for (int i = 0; i < 10; i++) change(7, 1, 0);      /* DLSS (6 .. 10), then FSR 4 (11 .. 15) */
     assert(gfx_options()->upscaler == 15 && !strcmp(val_name(7), "FSR 4 Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr4_ultra_performance"));
-    for (int k = 0; k < 15; k++) change(7, -1, 0);
+    for (int i = 0; i < 5; i++) change(7, 1, 0);       /* XeSS (16 .. 20): the last of the 21 values */
+    assert(gfx_options()->upscaler == 20 && !strcmp(val_name(7), "XeSS Ultra Performance"));
+    assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "xess_ultra_performance"));
+    for (int k = 0; k < 20; k++) change(7, -1, 0);
     assert(!gfx_options()->upscaler);
     assert(gfx_options()->sharpness == 0.0f && g_cur[8] == 0);      /* issue 119: not in the file: off */
     change(8, 1, 0); change(8, 1, 0); assert(fabsf(gfx_options()->sharpness - 0.4f) < 1e-6f && !row_restart(8) && !strcmp(val_name(8), "40 %"));      /* applies while the game runs */
@@ -236,8 +249,20 @@ int main(int argc, char **argv) {
     int bp = row_of("button_prompts"), rb = row_of("controls");      /* the Controls page: the pad's rows and the way to the buttons, nothing else */
     assert(!row_on(row[RB_ZR]) && row_on(0) && !row_on(bp) && !row_on(rb));
     AcquireSRWLockExclusive(&g_lock); page_go(1); g_ver++; ReleaseSRWLockExclusive(&g_lock);
-    { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 5 && row_on(bp) && row_on(rb) && g_sel == bp); }
+    { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 6 && row_on(bp) && row_on(rb) && g_sel == bp); }
     panel(dir, "controls_tab_1280x720", 1280, 720);
+    {   /* the dead zone row: its names and help in the fonts' subsets, applied at once, a hand-written value between two */
+        int dz = row_of("deadzone");
+        assert(dz >= 0 && row_on(dz) && row_count(dz) == 11 && k_rows[dz].apply == A_DEADZONE);
+        for (int k = 0; k < row_count(dz); k++) for (const char *c = k_rows[dz].name[k]; *c; c++) assert(*c == ' ' || stbtt_FindGlyphIndex(&g_f_uib, *c));
+        for (const char *c = k_rows[dz].help; *c; c++) assert(*c == ' ' || stbtt_FindGlyphIndex(&g_f_ui, *c));
+        assert(g_cur[dz] == 2 && !row_restart(dz));
+        change(dz, 1, 0); change(dz, 1, 0);                        /* 0.10 -> 0.15 -> 0.20 */
+        assert(!strcmp(k_rows[dz].val[g_cur[dz]], "0.20") && !strcmp(g_deadzone, "0.20") && !row_restart(dz));
+        snprintf(g_raw[dz], sizeof g_raw[dz], "0.12");
+        assert(!strcmp(k_rows[dz].val[nearest(dz, -1, 0)], "0.10") && !strcmp(k_rows[dz].val[nearest(dz, 1, 0)], "0.15"));
+        g_raw[dz][0] = 0;
+    }
     AcquireSRWLockExclusive(&g_lock); assert(activate(rb, 1) && g_page == 2); g_ver++; ReleaseSRWLockExclusive(&g_lock);
     assert(row_on(row[RB_ZR]) && !row_on(0) && !row_on(bp) && g_sel == chr && g_cur[preset] == 0);
     panel(dir, "controls_1920x1080", 1920, 1080);
@@ -301,7 +326,7 @@ int main(int argc, char **argv) {
         assert(pcmenu_kind() == 0 && !pcmenu_panel_size(1280, 720, r, &g1));
         assert(gfx_option_set("frame_time_overlay", "on") && gfx_options()->overlay == 1);
         assert(pcmenu_kind() == 0);                        /* still 0 until display.c reports the first second */
-        pcmenu_perf(60, 16.67);
+        pcmenu_perf(60, 16.67, 0);
         assert(pcmenu_kind() == 2);
         assert(pcmenu_panel_size(1280, 720, r, &g1) == 2);
         assert(r[0] > 0 && r[1] > 0 && r[2] > 0 && r[3] > 0 && r[0] + r[2] <= 1280 && r[1] + r[3] <= 720);
@@ -318,7 +343,7 @@ int main(int argc, char **argv) {
         assert(px[((size_t)2 * r[2] + 1) * 4 + 0] == C_BAND.b && px[((size_t)2 * r[2] + 1) * 4 + 1] == C_BAND.g && px[((size_t)2 * r[2] + 1) * 4 + 2] == C_BAND.r);
         /* poison g_px and redraw with updated text: no uninitialized/previous-frame bleed */
         memset(g_px, 0xAA, (size_t)g_pw * g_ph * 4);
-        pcmenu_perf(59, 16.95);
+        pcmenu_perf(59, 16.95, 0);
         assert(pcmenu_panel_size(1280, 720, r2, &g2) == 2 && g2 != g1);
         uint8_t *px2 = malloc((size_t)r2[2] * r2[3] * 4);
         assert(px2 != NULL);
@@ -333,6 +358,7 @@ int main(int argc, char **argv) {
         /* resize repositions to top-right of new window size and bumps gen */
         assert(pcmenu_panel_size(1920, 1080, r2, &g5) == 2 && g5 != g4 && r2[0] > r[0] && r2[0] + r2[2] <= 1920);
         free(px); free(px2);
+        pcmenu_perf(59, 16.67, 60); assert(!strcmp(g_perf, "119(59) fps  16.7 ms"));      /* frame generation: on screen (the game's own) */
         assert(gfx_option_set("frame_time_overlay", "off") && gfx_options()->overlay == 0);
         assert(pcmenu_kind() == 0 && !pcmenu_panel_size(1920, 1080, r2, &g5));
     }

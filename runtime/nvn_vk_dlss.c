@@ -7,7 +7,8 @@
  * motion vectors and output image as the FSR mode of the same rank (fsr_ratio), so when DLSS cannot run here (no NVIDIA
  * GPU, no DLL, an old driver, a failed call) fsr_run goes on with FSR's passes and nothing else changes.
  *
- * The player puts nvngx_dlss.dll beside witch-time(.exe) (the folder above this program's) or beside this program.
+ * nvngx_dlss.dll is beside witch-time(.exe) (the folder above this program's) or beside this program: the launcher's Get
+ * DLSS puts NVIDIA's pinned copy there (wtbuild runtimes), or the player puts their own.
  * Windows (and Proton, which provides nvngx.dll) and Linux: there the NVIDIA driver's NGX runtime is libnvidia-ngx.so.1,
  * with the same NVSDK_NGX_VULKAN_* entry points, and the player's DLSS file is the SDK's libnvidia-ngx-dlss.so.<version>,
  * in the same two folders. Its parameter interface is the same C++ class, laid out by the Itanium C++ ABI there: each
@@ -39,7 +40,7 @@ static void ngx_set_f(NgxParam *p, const char *n, float v) { ((void (*)(NgxParam
 static NgxResult ngx_get_i(NgxParam *p, const char *n, int *v) { return ((NgxResult (*)(NgxParam *, const char *, int *))p->vt[NGX_GET_I])(p, n, v); }
 static NgxResult ngx_get_u(NgxParam *p, const char *n, unsigned *v) { return ((NgxResult (*)(NgxParam *, const char *, unsigned *))p->vt[NGX_GET_U])(p, n, v); }
 typedef struct { VkImageView view; VkImage image; VkImageSubresourceRange range; VkFormat format; unsigned int width, height; uint32_t type; unsigned char rw; } NgxRes;      /* an image view resource (type 0); rw: it has storage usage */
-typedef struct { const wchar_t *const *path; unsigned int n; void *internal; void *log_cb; int log_level; unsigned char log_only; } NgxCommon;      /* the folders searched for the feature's DLL; logging off */
+typedef struct { const wchar_t *const *path; unsigned int n; void *internal; void *log_cb; int log_level; unsigned char log_only; } NgxCommon;      /* the folders searched for the feature's DLL; logging off unless WT_NGX_LOG */
 _Static_assert(sizeof(NgxRes) == 56 && sizeof(NgxCommon) == 40, "NGX structures");
 
 static struct {
@@ -139,12 +140,16 @@ static int dlss_vtable_ok(void) {
     DL.destroy(p);
     return ok;
 }
+static void ngx_log(const char *msg, int level, int feature) {      /* NVSDK_NGX_AppLogCallback; any thread */
+    size_t n = msg ? strlen(msg) : 0;
+    printf("ngx: [%d/%d] %.*s\n", feature, level, (int)(n && msg[n - 1] == '\n' ? n - 1 : n), msg ? msg : "");
+}
 static int dlss_setup(void) {                      /* render thread, once */
     if (V.props.vendorID != 0x10de) { dlss_off("this is not an NVIDIA GPU", 0); return 0; }
 #ifdef _WIN32
-    if (!dlss_find()) { dlss_off("no nvngx_dlss.dll beside witch-time.exe (copy it there from a game that has DLSS, then start again)", 0); return 0; }
+    if (!dlss_find()) { dlss_off("no nvngx_dlss.dll beside witch-time.exe (Get DLSS in the launcher's Upscaling settings, or copy it there from a game that has DLSS, then start again)", 0); return 0; }
 #else
-    if (!dlss_find()) { dlss_off("no libnvidia-ngx-dlss.so.<version> beside witch-time (from NVIDIA's DLSS SDK, then start again)", 0); return 0; }
+    if (!dlss_find()) { dlss_off("no libnvidia-ngx-dlss.so.<version> beside witch-time (Get DLSS in the launcher's Upscaling settings, or copy it there from NVIDIA's DLSS SDK, then start again)", 0); return 0; }
 #endif
     if (!DL.ext || !D.has_push || !D.f12.bufferDeviceAddress) { dlss_off("the device lacks an extension NGX needs", 0); return 0; }
     DL.core = dlss_core();
@@ -159,6 +164,10 @@ static int dlss_setup(void) {                      /* render thread, once */
     const wchar_t *paths[1] = {DL.dir};
     NgxCommon ci; memset(&ci, 0, sizeof ci);
     ci.path = paths; ci.n = 1;
+    {   /* WT_NGX_LOG=1 (on) | 2 (verbose): NGX's own messages, and those of the features it loads, as "ngx:" lines (they name a missing DLSSG.* parameter) */
+        const char *e = getenv("WT_NGX_LOG");
+        if (e && atoi(e) > 0) { ci.log_cb = (void *)ngx_log; ci.log_level = atoi(e) > 1 ? 2 : 1; }
+    }
     /* a project id of our own (any GUID), engine "custom"; this program's folder for NGX's own files; interface version 0x15 */
     static const char k_id[] = "b3f1a0c4-7d2e-4c59-9a61-3e8f5d2c7b10";
     NgxResult r = DL.init ? DL.init(k_id, 0, "1.0", DL.exe, V.instance, V.gpu, V.device, (void *)vkGetInstanceProcAddr, (void *)vkGetDeviceProcAddr, 0x15, &ci)

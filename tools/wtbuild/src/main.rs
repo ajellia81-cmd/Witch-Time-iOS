@@ -1,6 +1,7 @@
 mod android;
 mod compile;
 mod fake;
+mod fixes;
 mod fps_census;
 mod freestanding_check;
 #[cfg(test)]
@@ -14,6 +15,7 @@ mod nvn_procs;
 mod pchtxt;
 mod perf_bench;
 mod py;
+mod runtimes;
 mod sdklift;
 mod setup;
 mod smoke;
@@ -185,6 +187,7 @@ fn main() {
             let romfs = opt("--romfs").unwrap_or_else(|| repo.join("targets").join("romfs"));
             let mods = opt("--out").unwrap_or_else(|| repo.join("mods"));
             text::run(&repo, &romfs, opt("--dump").as_deref(), &mods, &|_| {}, &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
+            fixes::run(&repo, &romfs, opt("--dump").as_deref(), &mods, &|_| {}, &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
         }
         Some("textures") => {
             // #54: the BC7 pack of the game's ASTC textures. textures [--romfs <folder>] [--dump <--pkz-dump folder>] [--jobs N]
@@ -271,6 +274,7 @@ fn main() {
                 println!("{}", k.display());
             }
         }
+        Some("runtimes") => std::process::exit(runtimes::main(&repo_root(&args), &args[1..])),
         Some("sha256") if args.len() == 2 => {
             // the launcher's updater checks a downloaded release with it
             println!("{}", util::sha256_file(Path::new(&args[1])).unwrap_or_else(|e| die(format!("{}: {}", args[1], e))));

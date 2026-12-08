@@ -270,6 +270,7 @@ void call_indirect(Ctx *c, uint64_t addr) {
 /* Register context of the guest code running on this host thread, for crash reports. */
 static _Thread_local Ctx *t_cur_ctx;
 Ctx *current_guest_ctx(void) { return t_cur_ctx; }            /* [Recomps#1] watch.c */
+void set_current_guest_ctx(Ctx *c) { t_cur_ctx = c; }         /* os_threads.c: a fiber resumed in the middle of its guest code */
 
 void call_guest(Ctx *c, uint64_t addr) {
     Ctx *saved = t_cur_ctx;
@@ -488,7 +489,9 @@ void report_and_exit(int code) {
     audio_report(stdout);
     hid_report(stdout);
     os_thread_report(stdout);
-    if (g_trace) { print_import_summary(g_trace); print_hostfn_summary(g_trace); fclose(g_trace); }
+    /* flushed, not closed: the game's threads still run here and an import's first calls write to g_trace (host_import_real
+     * -> trace_printf); a closed FILE there is "free(): invalid pointer" on quit, and a fault handler comes through here again */
+    if (g_trace) { print_import_summary(g_trace); print_hostfn_summary(g_trace); fflush(g_trace); }
     fflush(stdout);
     ExitProcess((UINT)code);
 }

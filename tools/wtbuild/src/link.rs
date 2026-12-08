@@ -185,11 +185,14 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
         "game_mouse_spin",
         "game_presence",
         "game_hud_centre",
+        "game_aspect",
+        "game_aspect_want",
         "game_opt_five",
         "game_training_inf_hp",
         "game_fsr_w",
         "game_fsr_h",
         "game_fsr_phases",
+        "game_pace_hz",
         "game_mv_pairs",
         "sdk_data",
         "sdk_data_count",
@@ -811,6 +814,10 @@ fn link_game(repo: &Path, clang: &str, t: Target, env: &(dyn Fn(&mut Command) + 
     };
     if t == Target::Linux || t.android() {
         a.extend(strs(&["-Xlinker", "-soname=game.so"]));
+    }
+    if t == Target::Linux {
+        // a guest bl binds to the lifted function directly instead of through the PLT (nothing interposes f_ / u_)
+        a.extend(strs(&["-Xlinker", "-Bsymbolic-functions"]));
     }
     a.push(s(&shim));
     a.extend(jobs.iter().map(|j| s(&j.1)));
