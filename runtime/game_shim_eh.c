@@ -531,9 +531,23 @@ static int g_one_pass;                             /* h_frame_clock: this fixed-
 static int g_half;                                 /* the last frame ran the first kind of logic step alone, so this one is the second (h_step_kind) */
 static int g_exact;                                /* h_frame_clock: this frame is a fixed-step one of the spider ride's scene, whose steps must be 1.0 (scene_even) */
 static uint32_t state_flags(void) { uint64_t fp; uint32_t f; memcpy(&fp, (void *)(uintptr_t)0x710249c388ull, 8); memcpy(&f, (void *)(uintptr_t)fp, 4); return f; }
+#ifdef WT_IOS
+static int any_scene(void);                        /* below: an event scene (cutscene) is playing */
+#endif
 void h_fps_mode_set(Ctx *c) {
     static int last = -1;
     int sixty = !cutscene_30();
+#ifdef WT_IOS
+    {   /* [witchtime] iOS: the title, menus and loading keep the console's 30 fps (less heat before the fights); cutscenes
+         * (an event scene playing) run at 60. WT_MENU_FPS=60: everything at 60 as before */
+        static int menu60 = -1, was = -1;
+        if (menu60 < 0) { const char *e = getenv("WT_MENU_FPS"); menu60 = e && atoi(e) == 60; }
+        int sc = (int)(uint32_t)c->x[0] == 1 && !menu60 ? any_scene() : 1;
+        if (!sc) sixty = 0;
+        if ((int)(uint32_t)c->x[0] == 1 && sc != was) { printf("fps mode: %s\n", sc ? "a cutscene: 60 fps" : "title, menu or loading: the console's 30 fps (iOS)"); was = sc; }
+        if ((int)(uint32_t)c->x[0] != 1) was = -1;
+    }
+#endif
     int rate = pace_rate(), below = rate > 0 && rate < 60;
     int want = (int)(uint32_t)c->x[0];
     /* title, menus, cutscenes and rides (flag 16) run at 60 fps or frame_rate (real time). At frame_rate <= 30 they keep
@@ -575,6 +589,18 @@ static int scene_playing(uint32_t ev) {
     }
     return 0;
 }
+#ifdef WT_IOS
+static int any_scene(void) {                       /* any of the 8 scene slots on, with a scene */
+    uint64_t slots;
+    memcpy(&slots, (void *)(uintptr_t)0x71024aae68ull, 8);
+    for (int i = 0; slots && i < 8; i++) {
+        uint64_t q = slots + 112 * (uint64_t)i, sc; uint32_t on;
+        memcpy(&on, (void *)(uintptr_t)q, 4); memcpy(&sc, (void *)(uintptr_t)(q + 56), 8);
+        if ((on & 1) && sc) return 1;
+    }
+    return 0;
+}
+#endif
 /* The main loop runs two logic steps in a frame of a fixed-step scene, when flags 28 and 30 were set before the frame's first:
  * 2 steps of 1.0 a 30 Hz frame, 60 a second, each 1/60 s. They are of two kinds. In the first, flag 27 set (0x7100670d0c to
  * 0x7100670d90), the timeline update 0x7100bbcb94 recomputes its pause bits. In the second (0x7100670da4: pads, 0x7100671600) it
