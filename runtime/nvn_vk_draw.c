@@ -591,7 +591,8 @@ static void passwhy_report(void) {
         printf("nvn_vk_passwhy: TEST: %lld passes ended from +0x%llx\n", (long long)g_pw[best].n, (unsigned long long)off); g_pw[best].n = 0;
     }
 }
-__attribute__((noinline)) static void pass_end(void) { if (R.in_pass) { passwhy_note(__builtin_return_address(0)); oq_end(); if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd); R.in_pass = 0; R.pass_has_depth = 0; if (g_dump_on) dump_pass_end(); if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); } } }
+static void tile_pass_end(void);
+__attribute__((noinline)) static void pass_end(void) { if (R.in_pass) { passwhy_note(__builtin_return_address(0)); oq_end(); if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd); R.in_pass = 0; tile_pass_end(); R.pass_has_depth = 0; if (g_dump_on) dump_pass_end(); if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); } } }
 static LONG64 g_tm[12];                          /* ticks: 0 wait for a submission, 1 copy-back, 2 dispatch, 3 batch replay, 4 present, 5 pipelines, 6 modules, 7 copy-back wait at batch start, 8 draw preparation */
 static LONG64 tk(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
 /* Session 5, WT_VK_GPUTIME=1: two timestamp queries per command buffer (written at its first and after its last command),
@@ -2280,7 +2281,53 @@ static int g_vk_test;                              /* session 13, TEST ONLY: WT_
  * WT_VK_CLEARLOAD=0: off. */
 static struct { int on, kind, att, sc, sx, sy, sw, sh, done; VkClearValue v; VkImageAspectFlags asp; } g_pcl;
 static LONG64 g_pcl_n, g_pcl_tries;
-static LONG64 g_same_targets;                     /* [witchtime] iOS: OP_TARGETS with the targets already set, the pass kept */
+static LONG64 g_same_targets;
+/* [witchtime] iOS (from SMO-iOS 471158d): the game's discards (NVN DiscardColor / DiscardDepthStencil, OP_DISCARD) reach the
+ * tile memory. An attachment costs a load into the tile memory at a pass's begin and a store out of it at its end (2868x1314:
+ * tens of MB each way); Vulkan wants to know at the BEGIN:
+ *   - discarded BEFORE the pass began: its load is DONT_CARE;
+ *   - discarded INSIDE the pass: the same pass of the next frames (its place in the frame and attachments) stores it
+ *     DONT_CARE once it was so discarded 30 frames in a row; such a pass that ends without the discard gets STORE back for
+ *     good (logged). WT_VK_TILE=0: off. */
+static int g_tile = -1;
+static Tex *g_tdisc[16]; static int g_ntdisc;
+typedef struct { Tex *att[9]; uint16_t streak[9]; uint8_t bad[9]; } TilePass;
+static TilePass g_tpass[512];
+static int g_tord, g_tcur = -1;
+static unsigned g_tapplied, g_tdisc_in;
+static LONG64 g_tile_loads, g_tile_stores, g_tile_bad;
+static int tile_on(void) { if (g_tile < 0) { const char *e = getenv("WT_VK_TILE");
+#ifdef WT_IOS
+    g_tile = !e || atoi(e) != 0;
+#else
+    g_tile = e && atoi(e);
+#endif
+    printf("nvn_vk_tile: the game's discards %s\n", g_tile ? "reach the passes' load and store (tile memory)" : "are not used"); } return g_tile; }
+static void tile_frame(void) { g_tord = 0; g_ntdisc = 0; }
+static void tile_discard(uint64_t which) {
+    if (!tile_on()) return;
+    unsigned bit = which == ~0ull ? 8u : (unsigned)(which & 7);
+    if (R.in_pass) { g_tdisc_in |= 1u << bit; return; }
+    Tex *t = bit == 8 ? R.depth.tex : (int)bit < R.ncol ? R.col[bit].tex : NULL;
+    if (t && g_ntdisc < 16) g_tdisc[g_ntdisc++] = t;
+}
+static int tile_was_discarded(Tex *t) {
+    for (int i = 0; i < g_ntdisc; i++) if (g_tdisc[i] == t) { g_tdisc[i] = g_tdisc[--g_ntdisc]; return 1; }
+    return 0;
+}
+static void tile_pass_end(void) {
+    if (g_tcur < 0) return;
+    TilePass *tp = &g_tpass[g_tcur];
+    for (int i = 0; i < 9; i++) {
+        if (!tp->att[i]) continue;
+        if (g_tdisc_in >> i & 1) { if (tp->streak[i] < 60000) tp->streak[i]++; }
+        else {
+            if ((g_tapplied >> i & 1) && !tp->bad[i]) { tp->bad[i] = 1; g_tile_bad++; static int nl; if (nl++ < 20) printf("nvn_vk_tile: pass %d of the frame ended without the discard of attachment %d it had made 30 frames in a row: stored again from now on\n", g_tcur, i); }
+            tp->streak[i] = 0;
+        }
+    }
+    g_tcur = -1; g_tapplied = g_tdisc_in = 0;
+}                     /* [witchtime] iOS: OP_TARGETS with the targets already set, the pass kept */
 static void rs_rect(int *x, int *y, int *w, int *h);
 static int pcl_enabled(void) { static int v = -1; if (v < 0) { const char *e = getenv("WT_VK_CLEARLOAD"); v = e ? atoi(e) != 0 : 1; } return v; }
 static int g_dp_potential;                         /* [witchtime] issues 132, 133: draw_prepare for an indirect draw whose count or records the GPU decides */
@@ -2408,6 +2455,23 @@ static int pass_begin(void) {
         }
     }
     g_pcl.on = 0;
+    if (tile_on() && !D.use_rp) {                  /* [witchtime] the game's discards on the tile memory (above) */
+        Tex *att[9] = {0};
+        for (int i = 0; i < R.ncol && i < 8; i++) if (ca[i].imageView) att[i] = R.col[i].tex;
+        if (ri.pDepthAttachment || ri.pStencilAttachment) att[8] = R.depth.tex;
+        for (int i = 0; i < 8; i++) if (att[i] && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && tile_was_discarded(att[i])) { ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; g_tile_loads++; }
+        if (att[8] && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && tile_was_discarded(att[8])) { da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; g_tile_loads++; }
+        g_tapplied = g_tdisc_in = 0; g_tcur = -1;
+        if (g_tord < 512) {
+            TilePass *tp = &g_tpass[g_tcur = g_tord];
+            if (memcmp(tp->att, att, sizeof att)) { memset(tp, 0, sizeof *tp); memcpy(tp->att, att, sizeof att); }
+            for (int i = 0; i < 9; i++) if (att[i] && tp->streak[i] >= 30 && !tp->bad[i]) {
+                if (i < 8) ca[i].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; else da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                g_tapplied |= 1u << i; g_tile_stores++;
+            }
+        }
+        g_tord++;
+    }
     cmd_begin();                                   /* vt_get may have submitted (ring wrap) */
     ri.renderArea.extent.width = (uint32_t)w; ri.renderArea.extent.height = (uint32_t)h; ri.layerCount = 1; ri.colorAttachmentCount = (uint32_t)R.ncol; ri.pColorAttachments = ca;
     if (g_pt_on > 0) { Tex *c0 = R.ncol ? R.col[0].tex : NULL; pt_mark(w, h, R.ncol, c0 ? (int)c0->b.format : 0, ri.pDepthAttachment != NULL, c0 && wintex_is(c0), 0); }
@@ -5553,7 +5617,8 @@ static void exec(const Cmd *m, int depth) {
         if (g_fastsync_vk) slot_poll();
     }
     switch (m->op) {
-    case OP_NOP: case OP_DEBUG: case OP_DISCARD: case OP_CONSDILATE: case OP_SUBPIXEL: break;
+    case OP_NOP: case OP_DEBUG: case OP_CONSDILATE: case OP_SUBPIXEL: break;
+    case OP_DISCARD: tile_discard(a[0]); break;      /* [witchtime] a[0]: colour index, ~0 depth-stencil */
     case OP_TEXPOOL: R.tpool = P(a[0]); break;
     case OP_SMPPOOL: R.spool = P(a[0]); break;
     case OP_PROGRAM:
@@ -5633,7 +5698,7 @@ static void exec(const Cmd *m, int depth) {
             int nn = 0;
             for (int i = 0; i < n; i++) if (col[i].tex && !col[i].tex->dead) { nc[i] = col[i]; nn = i + 1; }
             if (dep->tex && !dep->tex->dead) nd = *dep;
-            if (on && R.in_pass && nn == R.ncol && !memcmp(nc, R.col, sizeof nc) && !memcmp(&nd, &R.depth, sizeof nd)) {
+            if (on && R.in_pass && !g_tdisc_in && nn == R.ncol && !memcmp(nc, R.col, sizeof nc) && !memcmp(&nd, &R.depth, sizeof nd)) {
                 /* an attached image sampled after this still ends the pass first (feedback cleared as before): on a tile GPU
                  * that is what writes the pixels drawn so far to memory for the sampling to read */
                 for (int i = 0; i < R.ncol; i++) if (R.col[i].tex && R.col[i].tex->vk) ((VTex *)R.col[i].tex->vk)->feedback = 0;
@@ -6944,6 +7009,7 @@ static void rtp_tick(void) {}
 #endif
 static void vk_present2(void *arg, int progress) {
     rtp_tick();
+    if (!progress) tile_frame();                   /* [witchtime] a new frame's pass ordinals (the tile memory) */
     PresentJob *j = arg;
     static int shot = -2, every, shot_from, shot_to;
     if (!V.alive) return;
@@ -7608,7 +7674,7 @@ static void gputimes_dump(void) {
 }
 static void frstat_report(void);
 #ifdef WT_IOS
-void nvn_vk_ios_report(void) { frstat_report(); printf("nvn_vk: clears made the load action of their pass: %lld of %lld that started a pass (WT_VK_CLEARLOAD=0: off)\n", (long long)g_pcl_n, (long long)g_pcl_tries); printf("nvn_vk: the same targets set again, the pass kept: %lld (WT_VK_SAMETARGETS=0: off)\n", (long long)g_same_targets); passwhy_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
+void nvn_vk_ios_report(void) { frstat_report(); printf("nvn_vk: clears made the load action of their pass: %lld of %lld that started a pass (WT_VK_CLEARLOAD=0: off)\n", (long long)g_pcl_n, (long long)g_pcl_tries); printf("nvn_vk: the same targets set again, the pass kept: %lld (WT_VK_SAMETARGETS=0: off)\n", (long long)g_same_targets); printf("nvn_vk_tile: attachments not loaded %lld, not stored %lld, stored again after a missed discard %lld (WT_VK_TILE=0: off)\n", (long long)g_tile_loads, (long long)g_tile_stores, (long long)g_tile_bad); passwhy_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
 #endif
 static void frstat_report(void) {
     gputimes_dump(); passwhy_report();
