@@ -184,7 +184,7 @@ static void mem_watch_start(void) {
 static CADisplayLink *g_rate_link;
 static int frame_rate_setting(void) {                     /* graphics.ini as the runtime read it at the start (frame_rate applies at the next start) */
     char p[1200], line[512];
-    int fr = 60, fg = 1;                                   /* iOS's defaults (gfx_options.c): 60 and frame generation (120 on the screen) */
+    int fr = 60, fg = 0;                                   /* iOS's defaults (gfx_options.c): 60 and frame generation (120 on the screen) */
     snprintf(p, sizeof p, "%s/config/graphics.ini", g_docs);
     FILE *f = fopen(p, "r");
     while (f && fgets(line, sizeof line, f)) {
@@ -771,7 +771,7 @@ int main(int argc, char *argv[]) {
             }
             m = fopen(mp, "w"); if (m) fclose(m);
         }
-        snprintf(mp, sizeof mp, "%s/config/.fg_default_v3", g_docs);      /* [witchtime] once: FSR off (7 of 20 ms), the scene at the iPhone's own resolution (the default; v2 had set 1.0) */
+        snprintf(mp, sizeof mp, "%s/config/.fg_default_v4", g_docs);      /* [witchtime] once: FSR off (7 of 20 ms), the scene at the iPhone's own resolution (the default; v2 had set 1.0) */
         m = fopen(mp, "r");
         if (m) fclose(m);
         else {
@@ -785,12 +785,13 @@ int main(int argc, char *argv[]) {
                     char *e = strchr(l, '\n'); size_t len = e ? (size_t)(e - l + 1) : strlen(l);
                     if (!strncmp(l, "upscaler ", 9) || !strncmp(l, "upscaler=", 9)) w += sprintf(w, "upscaler = off\r\n");
                     else if (!strncmp(l, "resolution_scale ", 17) || !strncmp(l, "resolution_scale=", 17)) w += sprintf(w, "resolution_scale = screen\r\n");
+                    else if (!strncmp(l, "frame_generation ", 17) || !strncmp(l, "frame_generation=", 17)) w += sprintf(w, "frame_generation = off\r\n");
                     else { memcpy(w, l, len); w += len; }
                     l += len;
                 }
                 f = fopen(ip, "wb"); if (f) { fwrite(o, 1, (size_t)(w - o), f); fclose(f); }
                 free(b); free(o);
-                printf("ios: graphics.ini: upscaler = off and resolution_scale = screen (no FSR, the iPhone's resolution)\n");
+                printf("ios: graphics.ini: upscaler = off, resolution_scale = screen, frame_generation = off (the iPhone's resolution, the game's own 60)\n");
             }
             m = fopen(mp, "w"); if (m) fclose(m);
         }

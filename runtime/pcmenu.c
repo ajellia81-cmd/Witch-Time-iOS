@@ -139,7 +139,7 @@ static const Row k_rows[] = {
     {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 3, DLSS or FSR 4 alike). Needs Upscaling on. High values can show bright outlines and more noise.", "WT_SHARPNESS", "0", A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
 #ifdef WT_IOS
-    {"frame_generation", "Frame generation", "A picture made between every two frames of the game: 120 on the screen from the game's 60, about half a frame more delay. Things that move on their own keep their place in the made pictures. Needs Upscaling on.", "WT_FRAMEGEN", "on", A_LIVE, 0,
+    {"frame_generation", "Frame generation", "A picture made between every two frames of the game: 120 on the screen from the game's 60, about half a frame more delay. Things that move on their own keep their place in the made pictures. Off by default: the game's own 60 first.", "WT_FRAMEGEN", "off", A_LIVE, 0,
 #else
     {"frame_generation", "Frame generation", "Experimental, Windows. A generated picture between every two frames: twice the frame rate on screen, about half a frame more delay. Needs Upscaling on, a 120 Hz display (or vsync off) and your own DLLs beside witch-time.exe (AMD: amd_fidelityfx_framegeneration_vk.dll; NVIDIA: nvngx_dlssg.dll).", "WT_FRAMEGEN", "off", A_LIVE, 0,
 #endif

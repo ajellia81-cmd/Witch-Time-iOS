@@ -246,8 +246,8 @@ static const char *const k_default_ini =
 ";   HUD can smear on generated pictures. Where it cannot run the game is shown as before and the log says why.\r\n"
 ";   Applies while the game runs.\r\n"
 #ifdef WT_IOS
-";   iOS: on, our own generator (no DLLs): 60 frames of the game and 60 made between them on a 120 Hz screen.\r\n"
-"frame_generation = on\r\n"
+";   iOS: off, the game's own 60 first; on: our own generator (no DLLs), 60 made between them on a 120 Hz screen.\r\n"
+"frame_generation = off\r\n"
 #else
 "frame_generation = off\r\n"
 #endif
@@ -390,7 +390,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
 #ifdef WT_IOS
     /* [witchtime] iOS: the console's own picture (docked), at the screen's pixels and 120 fps (the ini written above) */
     o->scale = gfx_screen_scale(); o->window_mode = 2; o->frame_rate = 60; o->bc7_textures = 0; o->hdr = 1;
-    o->frame_gen_on = 1; o->frame_gen_kind = 1;      /* 60 real + 60 made (nvn_vk_fg.c, our generator) on the 120 Hz screen */
+    o->frame_gen_on = 0; o->frame_gen_kind = 1;      /* the game's own 60 first; on: 60 made between them (nvn_vk_fg.c, our generator) on the 120 Hz screen */
     o->aniso = 0; o->texture_lod_bias = 0.0f;      /* the game's own filtering, as on the console */
     o->aspect_ratio = -1.0f; o->hud_centre = 1;      /* the phone's shape (more at the sides), the HUD in the middle 16:9 */
     o->upscaler = upscaler_of("off");              /* the scene at the screen's pixels, no FSR (FSR 3.1 was 7 ms) */
