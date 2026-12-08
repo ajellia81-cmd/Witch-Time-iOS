@@ -35,7 +35,7 @@ static struct {
     float view_to_clip[16], clip_to_view[16], clip_to_prev[16], prev_to_clip[16];      /* [issue 342] NGX DLSS-G matrices (row-vector convention, unjittered) */
     float cam_pos[3], cam_right[3], cam_up[3], cam_fwd[3], cam_near, cam_far, cam_fov, cam_aspect, jitter[2];
     uint64_t id; LONG64 last, runs, shown;         /* id: AMD's frame number; last: F.frame of the last generated picture */
-    LONG64 t_prev, half;                           /* pacing: the last present job, half a game frame (QPC ticks) */
+    LONG64 t_prev, half, t_prev_ios;               /* pacing: the last present job, half a game frame (QPC ticks); [witchtime] iOS: the last frame for the late count */
     CRITICAL_SECTION lock; CONDITION_VARIABLE cv; HANDLE thread; LONG64 due; int armed;
 } G;
 static int fg_mode(void) { return gfx_options()->frame_gen; }
@@ -356,7 +356,7 @@ static int fga_run(VTex *vt, VTex *out, int reset) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstBinding = (uint32_t)i; w[i].descriptorCount = 1; w[i].pImageInfo = &ii[i];
         w[i].descriptorType = i == 3 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : i == 4 ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     }
-    float k[4] = {(float)out->w, (float)out->h, reset ? 0.0f : 0.5f, 3.0f / 255.0f};      /* a reset (a cut, a new scene): the frame itself, unmoved */
+    float k[4] = {(float)out->w, (float)out->h, reset ? 0.0f : -0.5f, 3.0f / 255.0f};      /* half a frame back: a point at q of the made picture is at q - mv/2 in frame N (mv: N to N-1); a reset (a cut): unmoved */
     vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GO.pipe);
     vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GO.pl, 0, 5, w);
     vkCmdPushConstants(R.cmd, GO.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof k, k);
@@ -452,6 +452,18 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
         printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : "test", vt->w, vt->h, (int)vt->fmt, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
     }
     if (mode != FG_TEST && G.scene_frame != F.frame - 1) return NULL;      /* fsr_run did not run in this frame: a menu, a movie, upscaler = off (F.frame was counted on by fsr_present) */
+#ifdef WT_IOS
+    {   /* (as SMO-iOS) the game not holding its 60: no made pictures for 3 s (each real frame shown twice); a made picture
+         * between frames that come late moves back and forth. Late: over 18 ms since the frame before, in 6 of the last 60. */
+        static uint8_t lt[60]; static int li, nlate; static LONG64 paused_until;
+        int late = (double)(now - (G.t_prev_ios ? G.t_prev_ios : now)) > 0.018 * (double)fq.QuadPart;
+        G.t_prev_ios = now;
+        nlate += late - lt[li]; lt[li] = (uint8_t)late; li = (li + 1) % 60;
+        if (nlate >= 6) { if (now >= paused_until) printf("nvn_vk_fg: paused: the game is not holding 60 fps (%d of the last 60 frames late); each frame shown twice for 3 s\n", nlate); paused_until = now + 3 * fq.QuadPart; }
+        if (now < paused_until) return NULL;
+    }
+    if (0)
+#endif
     if (mode != FG_TEST && !gfx_options()->upscaler) { fg_say(0, "it needs an upscaler mode (upscaler = fsr3 or any other but off): the motion vectors come from there"); return NULL; }
     {   /* two presents a game frame through a present mode that waits for the display: the display must show twice the game's rate */
         double hz = display_refresh_hz();

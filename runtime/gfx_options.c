@@ -112,9 +112,9 @@ static const char *const k_default_ini =
 ";   Android: 0.8 = 1280x720, the size on the console in the hand (measured on an Adreno 740: 40 % less GPU time than 1.0).\r\n"
 "resolution_scale = 0.8\r\n"
 #elif defined(WT_IOS)
-";   iOS: screen = the picture's height in the screen's own pixels (an iPhone 18 Pro Max: 1320 lines, 1.47), the screen\r\n"
-";   1:1. A number as above draws smaller for less heat and a steadier frame rate.\r\n"
-"resolution_scale = screen\r\n"
+";   iOS: 1.0 = the game's own 896 lines, brought up to the screen (the same scene size FSR drew, with none of its 7 ms);\r\n"
+";   screen = the screen's own pixels (1320 lines, 1.47): sharper, about twice the GPU time.\r\n"
+"resolution_scale = 1.0\r\n"
 #else
 "resolution_scale = 1.0\r\n"
 #endif
@@ -226,8 +226,8 @@ static const char *const k_default_ini =
 ";   or on another GPU, the FSR 3.1 mode of the same name runs instead.\r\n"
 ";   Applies when the PC settings panel closes.\r\n"
 #ifdef WT_IOS
-";   iOS: fsr3_quality, the scene drawn smaller and FSR 3.1 brings it up to the screen: less GPU time, less heat.\r\n"
-"upscaler = fsr3_quality\r\n"
+";   iOS: off. FSR 3.1 to the screen cost 7 ms a frame (35 % of the GPU); frame generation keeps its motion vectors anyway.\r\n"
+"upscaler = off\r\n"
 #else
 "upscaler = off\r\n"
 #endif
@@ -389,11 +389,11 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     o->width = 1280; o->height = 720; o->scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
 #ifdef WT_IOS
     /* [witchtime] iOS: the console's own picture (docked), at the screen's pixels and 120 fps (the ini written above) */
-    o->scale = gfx_screen_scale(); o->window_mode = 2; o->frame_rate = 60; o->bc7_textures = 0; o->hdr = 1;
+    o->scale = 1.0f; o->window_mode = 2; o->frame_rate = 60; o->bc7_textures = 0; o->hdr = 1;
     o->frame_gen_on = 1; o->frame_gen_kind = 1;      /* 60 real + 60 made (nvn_vk_fg.c, our generator) on the 120 Hz screen */
     o->aniso = 0; o->texture_lod_bias = 0.0f;      /* the game's own filtering, as on the console */
     o->aspect_ratio = -1.0f; o->hud_centre = 1;      /* the phone's shape (more at the sides), the HUD in the middle 16:9 */
-    o->upscaler = upscaler_of("fsr3_quality");      /* the scene smaller, FSR 3.1 up to the screen */
+    o->upscaler = upscaler_of("off");              /* the game's own size, a plain blit to the screen (FSR 3.1 was 7 ms) */
 #endif
 #ifdef __ANDROID__
     o->scale = 0.8f; o->window_mode = 2;           /* [witchtime] as the ini written above */

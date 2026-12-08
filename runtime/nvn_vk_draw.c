@@ -7370,6 +7370,13 @@ static DWORD WINAPI pw_main(void *arg) {
 static int piperec_cmp(const void *a, const void *b) { return memcmp(a, b, sizeof(PipeRec)); }
 static void prewarm_start(void) {
     InitializeCriticalSection(&g_sh_lock);
+#ifdef WT_IOS
+    /* [witchtime] iOS (as SMO-iOS cdb5438): no Vulkan pipeline cache. MoltenVK keeps its file and every pipeline made since in
+     * memory (SMO: +411 MB, then killed at iOS's 6.1 GB limit); Metal's own shader cache (the warm pass) serves the compiles */
+    snprintf(g_pcache_path, sizeof g_pcache_path, "../cache/vk/pipelines_%04x_%04x_%08x.bin", (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    if (!remove(g_pcache_path)) printf("nvn_vk: pipeline cache %s removed (iOS: Metal's cache serves)\n", g_pcache_path);
+    if (0)
+#endif
     {   /* the driver's pipeline cache, ours on disk: keyed by GPU and driver version (the driver checks its own header too) */
         VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         void *data = NULL;
