@@ -2280,6 +2280,7 @@ static int g_vk_test;                              /* session 13, TEST ONLY: WT_
  * WT_VK_CLEARLOAD=0: off. */
 static struct { int on, kind, att, sc, sx, sy, sw, sh, done; VkClearValue v; VkImageAspectFlags asp; } g_pcl;
 static LONG64 g_pcl_n, g_pcl_tries;
+static LONG64 g_same_targets;                     /* [witchtime] iOS: OP_TARGETS with the targets already set, the pass kept */
 static void rs_rect(int *x, int *y, int *w, int *h);
 static int pcl_enabled(void) { static int v = -1; if (v < 0) { const char *e = getenv("WT_VK_CLEARLOAD"); v = e ? atoi(e) != 0 : 1; } return v; }
 static int g_dp_potential;                         /* [witchtime] issues 132, 133: draw_prepare for an indirect draw whose count or records the GPU decides */
@@ -5620,6 +5621,27 @@ static void exec(const Cmd *m, int depth) {
     case OP_TARGETS: {
         const TargetRef *col = (const TargetRef *)blob, *dep = col + 8;
         int n = (int)a[0] < 8 ? (int)a[0] : 8;
+#ifdef WT_IOS
+        {   /* [witchtime] iOS: the same targets again keep the pass going. Every end of the scene pass (2868x1314, colour +
+             * depth) stores both to memory and the next begin loads them back, about 100 MB a time on a tile GPU; the game
+             * sets the same targets again several times a frame. NVN orders by its barriers (OP_BARRIER ends the pass), not
+             * by setting targets. WT_VK_SAMETARGETS=0: off */
+            static int on = -1;
+            if (on < 0) { const char *e = getenv("WT_VK_SAMETARGETS"); on = e ? atoi(e) != 0 : 1; }
+            TargetRef nc[8], nd;
+            memset(nc, 0, sizeof nc); memset(&nd, 0, sizeof nd);
+            int nn = 0;
+            for (int i = 0; i < n; i++) if (col[i].tex && !col[i].tex->dead) { nc[i] = col[i]; nn = i + 1; }
+            if (dep->tex && !dep->tex->dead) nd = *dep;
+            if (on && R.in_pass && nn == R.ncol && !memcmp(nc, R.col, sizeof nc) && !memcmp(&nd, &R.depth, sizeof nd)) {
+                /* an attached image sampled after this still ends the pass first (feedback cleared as before): on a tile GPU
+                 * that is what writes the pixels drawn so far to memory for the sampling to read */
+                for (int i = 0; i < R.ncol; i++) if (R.col[i].tex && R.col[i].tex->vk) ((VTex *)R.col[i].tex->vk)->feedback = 0;
+                if (R.depth.tex && R.depth.tex->vk) ((VTex *)R.depth.tex->vk)->feedback = 0;
+                g_same_targets++; R.dyn_dirty = 1; break;
+            }
+        }
+#endif
         pass_end();
         for (int i = 0; i < R.ncol; i++) if (R.col[i].tex && R.col[i].tex->vk) ((VTex *)R.col[i].tex->vk)->feedback = 0;
         if (R.depth.tex && R.depth.tex->vk) ((VTex *)R.depth.tex->vk)->feedback = 0;
@@ -7586,7 +7608,7 @@ static void gputimes_dump(void) {
 }
 static void frstat_report(void);
 #ifdef WT_IOS
-void nvn_vk_ios_report(void) { frstat_report(); printf("nvn_vk: clears made the load action of their pass: %lld of %lld that started a pass (WT_VK_CLEARLOAD=0: off)\n", (long long)g_pcl_n, (long long)g_pcl_tries); passwhy_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
+void nvn_vk_ios_report(void) { frstat_report(); printf("nvn_vk: clears made the load action of their pass: %lld of %lld that started a pass (WT_VK_CLEARLOAD=0: off)\n", (long long)g_pcl_n, (long long)g_pcl_tries); printf("nvn_vk: the same targets set again, the pass kept: %lld (WT_VK_SAMETARGETS=0: off)\n", (long long)g_same_targets); passwhy_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
 #endif
 static void frstat_report(void) {
     gputimes_dump(); passwhy_report();
