@@ -2274,6 +2274,13 @@ static void fg_draw(VStage *fs);                  /* [witchtime] nvn_vk_fg.c (is
 static void fsr_draw(VStage *fs); static void fsr_mv_streams(int from_cb, VStage *vs); static void fsr_present(void); static void fsr_shutdown(void);      /* [witchtime] nvn_vk_fsr.c (issue 118) */
 static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const View *view); static VkImageView fsr_up_view(int s, Tex *t, VTex *vt, const View *view);
 static int g_vk_test;                              /* session 13, TEST ONLY: WT_VK_TEST (see the dynamic state) */
+/* [witchtime] a clear that starts a pass and covers its whole area becomes the pass's load action (CLEAR) instead of a LOAD
+ * of the old contents plus a clear drawn over them: on a tile GPU (Apple) the old pixels are never read from memory.
+ * OP_CLEARCOLOR / OP_CLEARDS set this before pass_begin; pass_begin takes it when the rectangle covers the pass.
+ * WT_VK_CLEARLOAD=0: off. */
+static struct { int on, kind, att, sc, sx, sy, sw, sh, done; VkClearValue v; VkImageAspectFlags asp; } g_pcl;
+static LONG64 g_pcl_n, g_pcl_tries;
+static int pcl_enabled(void) { static int v = -1; if (v < 0) { const char *e = getenv("WT_VK_CLEARLOAD"); v = e ? atoi(e) != 0 : 1; } return v; }
 static int g_dp_potential;                         /* [witchtime] issues 132, 133: draw_prepare for an indirect draw whose count or records the GPU decides */
 static int g_dp_fs_stores;                         /* [witchtime] issue 147: the draw just prepared has a fragment stage that stores into images */
 static uint32_t g_tex_batch_gen = 1, g_attach_gen = 1;
@@ -2381,6 +2388,24 @@ static int pass_begin(void) {
             if (i < 256) { g_rtlog[i].n++; if (g_in_fight) g_rtlog[i].fight++; }
         }
     }
+    if (g_pcl.on && !D.use_rp) {                   /* [witchtime] the clear that starts this pass, as its load action */
+        int sx = g_pcl.sc ? g_pcl.sx : 0, sy = g_pcl.sc ? g_pcl.sy : 0, sw = g_pcl.sc ? g_pcl.sw : w, sh = g_pcl.sc ? g_pcl.sh : h;
+        if (R.pass_rs && g_pcl.sc) rs_rect(&sx, &sy, &sw, &sh);
+        if (sx < 0) { sw += sx; sx = 0; } if (sy < 0) { sh += sy; sy = 0; }
+        g_pcl_tries++;
+        if (sx == 0 && sy == 0 && sw >= w && sh >= h) {
+            if (g_pcl.kind == 0 && g_pcl.att < R.ncol && ca[g_pcl.att].imageView) {
+                VTex *cv = R.col[g_pcl.att].tex ? (VTex *)R.col[g_pcl.att].tex->vk : NULL;
+                if (cv && cv->w == w && cv->h == h && target_level(&R.col[g_pcl.att]) == 0) { ca[g_pcl.att].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; ca[g_pcl.att].clearValue = g_pcl.v; g_pcl.done = 1; }
+            } else if (g_pcl.kind == 1 && (ri.pDepthAttachment || ri.pStencilAttachment)) {
+                VTex *dv = (VTex *)R.depth.tex->vk;
+                VkImageAspectFlags need = dv->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+                if ((g_pcl.asp & need) == need && dv->w == w && dv->h == h && target_level(&R.depth) == 0) { da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; da.clearValue = g_pcl.v; g_pcl.done = 1; }
+            }
+            if (g_pcl.done) g_pcl_n++;
+        }
+    }
+    g_pcl.on = 0;
     cmd_begin();                                   /* vt_get may have submitted (ring wrap) */
     ri.renderArea.extent.width = (uint32_t)w; ri.renderArea.extent.height = (uint32_t)h; ri.layerCount = 1; ri.colorAttachmentCount = (uint32_t)R.ncol; ri.pColorAttachments = ca;
     if (g_pt_on > 0) { Tex *c0 = R.ncol ? R.col[0].tex : NULL; pt_mark(w, h, R.ncol, c0 ? (int)c0->b.format : 0, ri.pDepthAttachment != NULL, c0 && wintex_is(c0), 0); }
@@ -5688,12 +5713,18 @@ static void exec(const Cmd *m, int depth) {
     case OP_CLEARCOLOR: {
         unsigned i = (unsigned)a[0] & 7, mask = (unsigned)a[2] & 15;
         if (!R.have_targets || R.render_off || (int)i >= R.ncol || !R.col[i].tex) break;
-        if (!pass_begin()) break;
         if (mask != 15) {                          /* a partial channel mask only matters for channels the format has */
             Fmt f; int comps = 4, nf = R.col[i].tex->b.format;
             if (nf >= 1 && nf <= 0x30) comps = (nf - 1) / 12 + 1;
             if (!nvn_front_fmt(nf, &f) || (mask & ((1u << comps) - 1)) != (1u << comps) - 1) { if (mask) nvn_vk_missing("ClearColor with a partial channel mask"); break; }
         }
+        if (!R.in_pass && pcl_enabled()) {         /* [witchtime] maybe the pass's load action (pass_begin) */
+            memset(&g_pcl, 0, sizeof g_pcl); g_pcl.on = 1; g_pcl.kind = 0; g_pcl.att = (int)i; g_pcl.sc = R.have_scissor;
+            if (R.have_scissor) { g_pcl.sx = R.scissor[0]; g_pcl.sy = R.scissor[1]; g_pcl.sw = R.scissor[2]; g_pcl.sh = R.scissor[3]; }
+            memcpy(&g_pcl.v.color, blob, 16);
+        }
+        if (!pass_begin()) { g_pcl.on = 0; break; }
+        if (g_pcl.done) { g_pcl.done = 0; R.frame_clears++; nvn_front_count(2, 1); break; }
         VkClearAttachment ca;
         VkClearRect cr;
         int sx = R.have_scissor ? R.scissor[0] : 0, sy = R.have_scissor ? R.scissor[1] : 0, sw = R.have_scissor ? R.scissor[2] : R.pass_w, sh = R.have_scissor ? R.scissor[3] : R.pass_h;
@@ -5710,7 +5741,14 @@ static void exec(const Cmd *m, int depth) {
     }
     case OP_CLEARDS: {
         if (!R.have_targets || R.render_off || !R.depth.tex || !((a[0] & 1) || (uint32_t)a[2])) break;
-        if (!pass_begin()) break;
+        if (!R.in_pass && pcl_enabled()) {         /* [witchtime] maybe the pass's load action (pass_begin): a masked stencil clear never */
+            memset(&g_pcl, 0, sizeof g_pcl); g_pcl.on = 1; g_pcl.kind = 1; g_pcl.sc = R.have_scissor;
+            if (R.have_scissor) { g_pcl.sx = R.scissor[0]; g_pcl.sy = R.scissor[1]; g_pcl.sw = R.scissor[2]; g_pcl.sh = R.scissor[3]; }
+            g_pcl.asp = ((a[0] & 1) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) | (((uint32_t)a[2] & 0xff) == 0xff ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+            memcpy(&g_pcl.v.depthStencil.depth, &a[3], 4); g_pcl.v.depthStencil.stencil = (uint32_t)a[1];
+        }
+        if (!pass_begin()) { g_pcl.on = 0; break; }
+        if (g_pcl.done) { g_pcl.done = 0; R.frame_clears++; nvn_front_count(2, 1); break; }
         VTex *vt = R.depth.tex->vk;
         VkClearAttachment ca;
         VkClearRect cr;
@@ -7547,7 +7585,7 @@ static void gputimes_dump(void) {
 }
 static void frstat_report(void);
 #ifdef WT_IOS
-void nvn_vk_ios_report(void) { frstat_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
+void nvn_vk_ios_report(void) { frstat_report(); printf("nvn_vk: clears made the load action of their pass: %lld of %lld that started a pass (WT_VK_CLEARLOAD=0: off)\n", (long long)g_pcl_n, (long long)g_pcl_tries); passwhy_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
 #endif
 static void frstat_report(void) {
     gputimes_dump(); passwhy_report();

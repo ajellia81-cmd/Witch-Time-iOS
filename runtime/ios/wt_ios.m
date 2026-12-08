@@ -799,6 +799,7 @@ int main(int argc, char *argv[]) {
     setenv("WT_VK_PREP_WORKERS", "2", 0);
     setenv("WT_VK_WORKERS", "4", 0);
     setenv("WT_VK_CLOUD_SCALE", "1.0", 0);   /* the clouds' volumetric pass (tessellated) at its 520x360 as on the console, not 4 x (2.77 x the scene's 1.47) */
+    setenv("WT_VK_PASSWHY", "1", 0);        /* where the passes end (the scene pass is begun 6 times a frame in fights), in the report written when the app leaves the screen */
     setenv("WT_VK_GPUTIME", "1", 0);         /* GPU time per frame and per pass, in the report written when the app leaves the screen */
     setenv("WT_VK_PASSTIME", "1", 0);       /* pipelines of a new area: 191 draws left out for half a second with 3 (A20 Pro: 6 cores) */
     {   CGRect nb = UIScreen.mainScreen.nativeBounds;     /* pixels, portrait */

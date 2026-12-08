@@ -30,7 +30,7 @@ static struct {
     LONG64 jumps, flashes;
 } g_fl = {.on = -1};
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(WT_IOS)
 #define FL_DEFAULT 0                                /* [witchtime] a test tool: a blit, two barriers and a copy per present */
 #else
 #define FL_DEFAULT 1
