@@ -2280,6 +2280,7 @@ static int g_vk_test;                              /* session 13, TEST ONLY: WT_
  * WT_VK_CLEARLOAD=0: off. */
 static struct { int on, kind, att, sc, sx, sy, sw, sh, done; VkClearValue v; VkImageAspectFlags asp; } g_pcl;
 static LONG64 g_pcl_n, g_pcl_tries;
+static void rs_rect(int *x, int *y, int *w, int *h);
 static int pcl_enabled(void) { static int v = -1; if (v < 0) { const char *e = getenv("WT_VK_CLEARLOAD"); v = e ? atoi(e) != 0 : 1; } return v; }
 static int g_dp_potential;                         /* [witchtime] issues 132, 133: draw_prepare for an indirect draw whose count or records the GPU decides */
 static int g_dp_fs_stores;                         /* [witchtime] issue 147: the draw just prepared has a fragment stage that stores into images */
