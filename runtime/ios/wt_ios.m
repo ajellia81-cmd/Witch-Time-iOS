@@ -145,6 +145,34 @@ static void metal_cache_log(void) {
         fflush(stdout);
     }
 }
+/* [witchtime] heat is CPU and GPU together: every 10 s of play, the app's CPU use and its busiest threads (by name), from the
+ * kernel's per-thread usage (decayed over the last seconds; 100 % = one core) */
+static void cpu_log(void) {
+    thread_act_array_t th; mach_msg_type_number_t nt = 0;
+    if (task_threads(mach_task_self(), &th, &nt) != KERN_SUCCESS) return;
+    struct { int pct; char name[40]; } top[6]; int ntop = 0, total = 0, busy = 0;
+    memset(top, 0, sizeof top);
+    for (mach_msg_type_number_t i = 0; i < nt; i++) {
+        thread_basic_info_data_t bi; mach_msg_type_number_t c = THREAD_BASIC_INFO_COUNT;
+        if (thread_info(th[i], THREAD_BASIC_INFO, (thread_info_t)&bi, &c) == KERN_SUCCESS && !(bi.flags & TH_FLAGS_IDLE)) {
+            int pct = bi.cpu_usage * 100 / TH_USAGE_SCALE;
+            total += pct; if (pct >= 5) busy++;
+            int k = ntop < 6 ? ntop++ : 5;
+            if (k == 5 && ntop == 6 && pct <= top[5].pct) goto next;
+            top[k].pct = pct; top[k].name[0] = 0;
+            pthread_t pt = pthread_from_mach_thread_np(th[i]);
+            if (pt) pthread_getname_np(pt, top[k].name, sizeof top[k].name);
+            if (!top[k].name[0]) snprintf(top[k].name, sizeof top[k].name, "thread %u", (unsigned)i);
+            for (int j = k; j > 0 && top[j].pct > top[j - 1].pct; j--) { __typeof__(top[0]) t = top[j]; top[j] = top[j - 1]; top[j - 1] = t; }
+        }
+    next:
+        mach_port_deallocate(mach_task_self(), th[i]);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)th, nt * sizeof(thread_act_t));
+    char b[400]; int o = snprintf(b, sizeof b, "ios: cpu: %d %% of a core in all (%u threads, %d of them busy at 5 %% or more); busiest:", total, (unsigned)nt, busy);
+    for (int k = 0; k < ntop && o < (int)sizeof b - 50; k++) o += snprintf(b + o, sizeof b - o, " %s %d %%%s", top[k].name, top[k].pct, k + 1 < ntop ? "," : "");
+    printf("%s\n", b);
+}
 static void *mem_watch(void *arg) {                     /* a line when the app's memory moved by 150 MB, or every 30 s */
     (void)arg;
     long long last = -1, n = 0;
@@ -161,6 +189,7 @@ static void *mem_watch(void *arg) {                     /* a line when the app's
         int ph = nvn_vk_prep_progress(&d, &t);
         if (ph == 1 && (long long)(ms.size_in_use >> 20) >= 1000) nvn_vk_prep_suspects();
         {   static long long nm; if (ph == 2 && (nm++ % 2400) == 120) metal_cache_log(); }      /* the warm pass: 30 s in, then every 10 minutes */
+        if (!ph && !g_hold && n % 40 == 20) cpu_log();      /* every 10 s of play */
         if (last < 0 || fp - last >= 150 || last - fp >= 150 || n % 120 == 0) {
             printf("ios: memory: %lld MB (malloc %llu MB, the rest the game's memory, Metal and the code), %d MB left before iOS ends the app; shaders: phase %d, %lld of %lld\n",
                    fp, (unsigned long long)(ms.size_in_use >> 20), ios_mem_left_mb(), ph, d, t);
