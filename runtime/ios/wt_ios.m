@@ -44,6 +44,7 @@
 #include <math.h>
 #include <pthread.h>
 #import <AVFoundation/AVFoundation.h>
+#import <GameController/GameController.h>
 #include <malloc/malloc.h>
 #include <fts.h>
 
@@ -640,17 +641,37 @@ void ios_window_made(SDL_Window *w) {                    /* the program's first 
     ask_rate();
     bg_task_start();
 }
+/* [witchtime] the guide (home) button, read from the GameController framework as well: SDL passed none of a Backbone's presses
+ * (84001b23: nothing logged, short or long). iOS keeps its own handling (preferredSystemGestureState untouched: a Backbone's
+ * short press opens its app); what reaches the app opens the PC settings panel. One state for both sources. */
+static int g_guide_down;
+static void guide_set(int down, const char *from) {
+    if (down == g_guide_down) return;
+    g_guide_down = down;
+    static int n; if (n++ < 8) printf("ios: the guide button %s (%s)\n", down ? "down: the PC settings panel" : "up", from);
+    display_ios_key(SDL_SCANCODE_F1, down);
+}
+static void guide_watch(void) {
+    if (@available(iOS 14.0, *)) {
+        for (GCController *c in GCController.controllers) {
+            GCControllerButtonInput *h = c.physicalInputProfile.buttons[GCInputButtonHome];
+            if (!h || h.pressedChangedHandler) continue;
+            h.pressedChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL pressed) { (void)b; (void)v; guide_set(pressed ? 1 : 0, "GameController"); };
+            printf("ios: the guide button of %s read from GameController as well\n", c.vendorName.UTF8String ? c.vendorName.UTF8String : "a controller");
+        }
+    }
+}
 int ios_event(const SDL_Event *e) {                      /* every window event first; 1 = taken here */
     switch (e->type) {
     case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED:
         return touch_event(&e->tfinger, e->type);
     case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_GAMEPAD_REMOVED:
+        if (e->type == SDL_EVENT_GAMEPAD_ADDED) guide_watch();
         touch_update_shown();
         return 0;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE && !SDL_IsJoystickVirtual(e->gbutton.which)) {
-            static int n; if (n++ < 6) printf("ios: the guide button %s\n", e->gbutton.down ? "down: the PC settings panel" : "up");
-            display_ios_key(SDL_SCANCODE_F1, e->gbutton.down);
+            guide_set(e->gbutton.down ? 1 : 0, "SDL");
         }
         return 0;
     case SDL_EVENT_DID_ENTER_FOREGROUND:
