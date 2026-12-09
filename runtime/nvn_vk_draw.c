@@ -469,7 +469,7 @@ static struct {
     VkBuffer zero; VMem zero_mem;
     VkBuffer wmbuf; VkDeviceMemory wm_devmem; void *wm_map; uint64_t wm_pos, wm_size;      /* [issue 251] dedicated BAR VRAM write-mask ring when R.ring is in host memory */
     /* pass */
-    int in_pass, pass_w, pass_h, pass_has_depth;
+    int in_pass, pass_w, pass_h, pass_has_depth, pass_dw;      /* [witchtime] pass_dw: the open pass may have written its depth or stencil (depth writes, stencil writes, a clear) */
     int pass_rs; float pass_sx, pass_sy;           /* track O: the pass draws into scaled images (pass_w, pass_h are the images'; sx, sy = image / game) */
     /* NVN state as left by the commands executed so far */
     TexPool *tpool; SamplerPool *spool;
@@ -640,26 +640,35 @@ static void storage_barrier(void) {                /* [witchtime] shader writes 
  * addr2line -f -e build/witch-time-game <address> names the site) */
 static struct { void *ra; LONG64 n; } g_pw[64];
 static int g_pw_on = -1;
-static void passwhy_note(void *ra) {
+/* [witchtime] iOS: keyed by the source line of the pass_end() call (pass_end is a macro passing __FILE__ and __LINE__), and kept
+ * apart for the screen-size passes with depth (the scene pass, 2868x1314 colour + depth: its ends cost a store and a load) */
+static struct { const char *f; int line; LONG64 n, big; } g_pwl[96];
+static void passwhy_note(const char *f, int line) {
     if (g_pw_on < 0) g_pw_on = getenv("WT_VK_PASSWHY") != NULL;
     if (!g_pw_on) return;
-    for (int i = 0; i < 64; i++) { if (g_pw[i].ra == ra) { g_pw[i].n++; return; } if (!g_pw[i].ra) { g_pw[i].ra = ra; g_pw[i].n = 1; return; } }
+    int big = R.pass_w >= 1600 && R.pass_has_depth;
+    for (int i = 0; i < 96; i++) {
+        if (g_pwl[i].line == line && g_pwl[i].f == f) { g_pwl[i].n++; g_pwl[i].big += big; return; }
+        if (!g_pwl[i].line) { g_pwl[i].f = f; g_pwl[i].line = line; g_pwl[i].n = 1; g_pwl[i].big = big; return; }
+    }
 }
 static void passwhy_report(void) {
     if (g_pw_on <= 0) return;
-    for (int k = 0; k < 16; k++) {
+    LONG64 fr = nvn_front_frame_next(); if (fr < 1) fr = 1;
+    for (int k = 0; k < 20; k++) {
         int best = -1;
-        for (int i = 0; i < 64; i++) if (g_pw[i].ra && (best < 0 || g_pw[i].n > g_pw[best].n)) best = i;
-        if (best < 0 || !g_pw[best].n) break;
-        uintptr_t off = (uintptr_t)g_pw[best].ra;
-#ifndef _WIN32
-        { Dl_info di; if (dladdr(g_pw[best].ra, &di) && di.dli_fbase) off -= (uintptr_t)di.dli_fbase; }
-#endif
-        printf("nvn_vk_passwhy: TEST: %lld passes ended from +0x%llx\n", (long long)g_pw[best].n, (unsigned long long)off); g_pw[best].n = 0;
+        for (int i = 0; i < 96; i++) if (g_pwl[i].line && g_pwl[i].n && (best < 0 || g_pwl[i].big * 1000000 + g_pwl[i].n > g_pwl[best].big * 1000000 + g_pwl[best].n)) best = i;
+        if (best < 0) break;
+        const char *b = strrchr(g_pwl[best].f, '/');
+        printf("nvn_vk_passwhy: %s:%d ended %lld passes (%.2f a frame), %lld of them a screen-size pass with depth (%.2f a frame)\n", b ? b + 1 : g_pwl[best].f, g_pwl[best].line,
+               (long long)g_pwl[best].n, (double)g_pwl[best].n / (double)fr, (long long)g_pwl[best].big, (double)g_pwl[best].big / (double)fr);
+        g_pwl[best].n = 0;
     }
+    for (int i = 0; i < 96; i++) g_pwl[i].big = 0;
 }
 static void tile_pass_end(void);
-__attribute__((noinline)) static void pass_end(void) { if (R.in_pass) { passwhy_note(__builtin_return_address(0)); oq_end(); if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd); R.in_pass = 0; tile_pass_end(); R.pass_has_depth = 0; if (g_dump_on) dump_pass_end(); if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); } } }
+__attribute__((noinline)) static void pass_end_at(const char *f, int line) { if (R.in_pass) { passwhy_note(f, line); oq_end(); if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd); R.in_pass = 0; tile_pass_end(); R.pass_has_depth = 0; if (g_dump_on) dump_pass_end(); if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); } } }
+#define pass_end() pass_end_at(__FILE__, __LINE__)
 static LONG64 g_tm[12];                          /* ticks: 0 wait for a submission, 1 copy-back, 2 dispatch, 3 batch replay, 4 present, 5 pipelines, 6 modules, 7 copy-back wait at batch start, 8 draw preparation */
 static LONG64 tk(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
 /* Session 5, WT_VK_GPUTIME=1: two timestamp queries per command buffer (written at its first and after its last command),
@@ -1160,6 +1169,7 @@ struct VTex {
     uint32_t magic; Tex *t; VkImage img; VMem mem; VkFormat fmt; VkImageLayout layout; VkFlags aspect;
     int w, h, d, levels, layers, samples, expand, decode, bc7, is3d, feedback, bpb, bw, bh;
     int storage;                                   /* [witchtime] made with VK_IMAGE_USAGE_STORAGE_BIT */
+    int fb_keep;                                   /* [witchtime] iOS: a depth image the game samples while attached: its passes begin in GENERAL (resolve_sampler) */
     int drawn;                                     /* [witchtime] issue 259: has been the colour target of a pass */
     uint32_t touch_gen, attach_gen;                /* bumped on layout change / upload / write; matches g_attach_gen while bound as target */
     int fl; VkFormat fl_twin;                      /* [witchtime] made with a view format list: its own format and fl_twin (Turnip, see vt_get2) */
@@ -2501,6 +2511,14 @@ static int g_vk_test;                              /* session 13, TEST ONLY: WT_
 static struct { int on, kind, att, sc, sx, sy, sw, sh, done; VkClearValue v; VkImageAspectFlags asp; } g_pcl;
 static LONG64 g_pcl_n, g_pcl_tries;
 static LONG64 g_same_targets;
+static LONG64 g_dr_kept;                          /* [witchtime] iOS: depth sampled in its pass without ending it (resolve_sampler) */
+static int depth_read_keep(void) { static int v = -1; if (v < 0) { const char *e = getenv("WT_VK_DEPTHREAD");
+#ifdef WT_IOS
+    v = !e || atoi(e) != 0;
+#else
+    v = e && atoi(e);
+#endif
+    } return v; }
 /* [witchtime] iOS (from SMO-iOS 471158d): the game's discards (NVN DiscardColor / DiscardDepthStencil, OP_DISCARD) reach the
  * tile memory. An attachment costs a load into the tile memory at a pass's begin and a store out of it at its end (2868x1314:
  * tens of MB each way); Vulkan wants to know at the BEGIN:
@@ -2584,7 +2602,7 @@ static int pass_begin(void) {
         if (vt->aspect == VK_IMAGE_ASPECT_COLOR_BIT) nvn_vk_missing("a colour format bound as depth target");
         else if (RS_ON && rs_ui_native() && vt->rs && !R.pass_rs && w && (lvl_(vt->w, target_level(&R.depth)) != w || lvl_(vt->h, target_level(&R.depth)) != h)) g_rs_mixed++;      /* session 9 (WT_VK_UI_NATIVE): an unscaled colour target with a scaled depth target: the pass runs WITHOUT depth (counted, reported at exit); PR #8 review: != (not <), above 1.0 the scaled depth is LARGER than the colour */
         else {
-            vt_layout(vt, vt->feedback ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            vt_layout(vt, vt->feedback || vt->fb_keep ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
             da.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO; da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             da.imageView = target_view(&R.depth, vt); da.imageLayout = vt->layout;
             if (vt->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ri.pDepthAttachment = &da;
@@ -2709,6 +2727,7 @@ static int pass_begin(void) {
         vkCmdBeginRenderPass(R.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     } else vkCmdBeginRendering(R.cmd, &ri);
     R.in_pass = 1; R.pass_w = w; R.pass_h = h; R.pass_has_depth = has_depth;
+    R.pass_dw = g_dsh_ok && (g_dsh.dwe || (g_dsh.ste && (g_dsh.swm[0] || g_dsh.swm[1])));      /* the state carried into the pass */
     if (g_dump_on) dump_pass_begin(w, h);
     oq_begin();                                           /* [Recomps#1] SAMPLES_PASSED counter running */
     return 1;
@@ -2989,7 +3008,19 @@ static void resolve_sampler(int s, VStage *v, int i) {
                  (dim == DIM_CUBE && have == DIM_CUBEA) || (dim == DIM_CUBEA && have == DIM_CUBE) || (dim == DIM_1D && have == DIM_1DA) || (dim == DIM_1DA && have == DIM_1D) ||
                  ((dim == DIM_CUBE || dim == DIM_CUBEA) && (have == DIM_2DA) && e.nlay >= 6 && vt->w == vt->h);
         if (ok && vt->samples == 1) {
-            if (attached && have_targets_live()) { if (!vt->feedback) { vt->feedback = 1; R.feedback++; pass_end(); } vt_layout(vt, VK_IMAGE_LAYOUT_GENERAL); }
+            if (attached && have_targets_live()) {
+                if (!vt->feedback) {
+                    vt->feedback = 1; R.feedback++;
+                    /* [witchtime] iOS: the depth sampled while attached, with nothing written to it since this pass began
+                     * (depth and stencil writes off, no clear): memory already holds what the pass loaded, so the pass goes
+                     * on (it began in GENERAL: fb_keep). Ending it stored colour and depth at the screen's size and loaded
+                     * them back. WT_VK_DEPTHREAD=0: off */
+                    if (depth_read_keep() && R.in_pass && R.depth.tex == t && vt->layout == VK_IMAGE_LAYOUT_GENERAL && !R.pass_dw) g_dr_kept++;
+                    else pass_end();
+                    if (depth_read_keep() && R.depth.tex == t) vt->fb_keep = 1;
+                }
+                vt_layout(vt, VK_IMAGE_LAYOUT_GENERAL);
+            }
             else vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             g_dtex[g_ndtex].view = vt_view(vt, &e, dim, 0); g_dtex[g_ndtex].layout = vt->layout;
             if (dither && dim == DIM_2D) { g_dtex[g_ndtex].view = dither; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_GENERAL; }
@@ -3168,6 +3199,7 @@ static void set_dynamic_state(void) {
 #undef DIFF
     g_dsh = n; g_dsh_ok = 1;
     g_dsh_sent += sent; g_dsh_kept += 23 - sent;
+    if (n.dwe || (n.ste && (n.swm[0] || n.swm[1]))) R.pass_dw = 1;
 }
 static int have_targets_live(void) { return R.in_pass || R.have_targets; }
 /* Session 4: the state that left the pipeline key (VK_EXT_extended_dynamic_state3). Set after a pipeline is bound, whenever
@@ -6114,6 +6146,7 @@ static void exec(const Cmd *m, int depth) {
         if (!pass_begin()) { g_pcl.on = 0; break; }
         if (g_pcl.done) { g_pcl.done = 0; R.frame_clears++; nvn_front_count(2, 1); break; }
         VTex *vt = R.depth.tex->vk;
+        R.pass_dw = 1;                             /* [witchtime] a clear inside the pass writes the depth (depth_read_keep) */
         VkClearAttachment ca;
         VkClearRect cr;
         int sx = R.have_scissor ? R.scissor[0] : 0, sy = R.have_scissor ? R.scissor[1] : 0, sw = R.have_scissor ? R.scissor[2] : R.pass_w, sh = R.have_scissor ? R.scissor[3] : R.pass_h;
@@ -8070,7 +8103,7 @@ static void gputimes_dump(void) {
 }
 static void frstat_report(void);
 #ifdef WT_IOS
-void nvn_vk_ios_report(void) { frstat_report(); printf("nvn_vk: clears made the load action of their pass: %lld of %lld that started a pass (WT_VK_CLEARLOAD=0: off)\n", (long long)g_pcl_n, (long long)g_pcl_tries); printf("nvn_vk: the same targets set again, the pass kept: %lld (WT_VK_SAMETARGETS=0: off)\n", (long long)g_same_targets); printf("nvn_vk_tile: attachments not loaded %lld, not stored %lld, stored again after a missed discard %lld (WT_VK_TILE=0: off)\n", (long long)g_tile_loads, (long long)g_tile_stores, (long long)g_tile_bad); passwhy_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
+void nvn_vk_ios_report(void) { frstat_report(); printf("nvn_vk: clears made the load action of their pass: %lld of %lld that started a pass (WT_VK_CLEARLOAD=0: off)\n", (long long)g_pcl_n, (long long)g_pcl_tries); printf("nvn_vk: the same targets set again, the pass kept: %lld (WT_VK_SAMETARGETS=0: off)\n", (long long)g_same_targets); printf("nvn_vk: depth sampled in its own pass without ending it: %lld (WT_VK_DEPTHREAD=0: off)\n", (long long)g_dr_kept); printf("nvn_vk_tile: attachments not loaded %lld, not stored %lld, stored again after a missed discard %lld (WT_VK_TILE=0: off)\n", (long long)g_tile_loads, (long long)g_tile_stores, (long long)g_tile_bad); passwhy_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
 #endif
 static void frstat_report(void) {
     gputimes_dump(); passwhy_report();

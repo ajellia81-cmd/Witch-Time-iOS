@@ -380,6 +380,9 @@ static DWORD WINAPI wd_main(void *arg) {
         }
         static int dumps_short;                     /* reports of stalls under 5 s (loading screens can make them) have their own limit of 6 */
         if (s < next || dumps >= 6 || (s < 4.0 && dumps_short >= 6)) continue;
+#ifdef WT_IOS
+        if (IsIconic((HWND)nvn_front_hwnd())) { next = s + limit; continue; }      /* [witchtime] iOS: in the background the game is held, no presents by design */
+#endif
         if (IsIconic((HWND)nvn_front_hwnd()) && g_wd_try != try0) { next = s + limit; continue; }      /* a minimised window: presents are skipped, the game runs */
         if (s < 4.0) dumps_short++; else dumps++;
         wd_dump(s, g_wd_try - try0);
