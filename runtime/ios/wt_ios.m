@@ -23,7 +23,8 @@
  *     touch controls", an SDL virtual joystick) that the runtime reads as any controller, drawn by a UIKit view over
  *     the game inside the safe area. controllers.ini [general] touch_controls = auto (shown while no controller is
  *     connected) | on | off. The menu button (top middle) and a controller's guide button are F1: the PC settings
- *     panel. What iOS does with a short or long press of the guide button is left to iOS.
+ *     panel. What iOS does with a short or long press of the guide button is left to iOS (a Backbone: short, its app; long,
+ *     the game).
  *   - The heat state and memory warnings go to the log, Documents/log.txt (the run before: log.prev.txt).
  */
 #import <UIKit/UIKit.h>
@@ -43,7 +44,6 @@
 #include <math.h>
 #include <pthread.h>
 #import <AVFoundation/AVFoundation.h>
-#import <GameController/GameController.h>
 #include <malloc/malloc.h>
 #include <fts.h>
 
@@ -611,24 +611,11 @@ void ios_window_made(SDL_Window *w) {                    /* the program's first 
     ask_rate();
     bg_task_start();
 }
-/* [witchtime] a controller's home (guide) button to the app: iOS keeps its short press for itself unless the app asks
- * (preferredSystemGestureState); a Backbone's then needed a long press. Every controller, as it connects. */
-static void guide_to_app(GCController *c) {
-    if (@available(iOS 14.0, *)) {
-        GCControllerButtonInput *h = c.physicalInputProfile.buttons[GCInputButtonHome];
-        if (h && h.preferredSystemGestureState != GCSystemGestureStateDisabled) {
-            h.preferredSystemGestureState = GCSystemGestureStateDisabled;
-            printf("ios: the home button of %s goes to the game (the PC settings panel)\n", c.vendorName.UTF8String ? c.vendorName.UTF8String : "a controller");
-        }
-    }
-}
-static void guide_watch(void) { for (GCController *c in GCController.controllers) guide_to_app(c); }      /* at every SDL_EVENT_GAMEPAD_ADDED (the main thread) */
 int ios_event(const SDL_Event *e) {                      /* every window event first; 1 = taken here */
     switch (e->type) {
     case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED:
         return touch_event(&e->tfinger, e->type);
     case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_GAMEPAD_REMOVED:
-        if (e->type == SDL_EVENT_GAMEPAD_ADDED) guide_watch();
         touch_update_shown();
         return 0;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
