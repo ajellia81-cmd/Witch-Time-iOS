@@ -233,7 +233,7 @@ static struct {
     int ok;                                        /* 0 not tried, 1 ready, -1 not available here (logged once) */
     VkPipeline pipe[P_N]; VkPipelineLayout pl[P_N]; VkDescriptorSetLayout dl[P_N]; VkSampler smp[2];
     VkBuffer ubo; VMem ubo_mem; uint32_t ubo_pos, ubo_al, cb_off[4];
-    int w, h, uw, uh, blit, out; FImg img[FI_N];      /* out: FI_OUT or FI_SHARP, the finished picture of the last run */
+    int w, h, uw, uh, blit, out, simple; FImg img[FI_N];      /* out: FI_OUT or FI_SHARP, the finished picture of the last run; simple: the images of a scaleNN mode (fsr_resize) */
            /* w, h: the scene's (render) size; uw, uh: the output's; blit: the output is RGBA16F (no storage for the scene's format) */
     Tex *col; LONG64 up_frame, missed;             /* col: the scene colour of the last run; up_frame: FI_OUT filled from it without FSR (fsr_up_view) */
     FsrConst k; uint32_t res_index; int fresh;    /* fresh: resources just made: clear them, reset */
@@ -259,8 +259,11 @@ static int dlss_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset)
 static int fsr4_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void fsr4_present(void); static void fsr4_shutdown(void);      /* nvn_vk_fsr4.c */
 static int xess_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void xess_present(void); static void xess_shutdown(void);      /* nvn_vk_xess.c */
 static void fg_scene(VTex *vd, int w, int h, int reset, const double mm[16], double jx, double jy); static void fg_shutdown(void);      /* nvn_vk_fg.c (issue 119) */
+static const char *k_upscaler_name(int m) { return m == 21 ? "scale90" : m == 22 ? "scale80" : m == 23 ? "scale70" : "?"; }
+static int fsr_simple(int mode) { return mode >= 21 && mode <= 23; }      /* [witchtime] iOS: scale90 / scale80 / scale70 (gfx_options.c) */
 static float fsr_ratio(int mode) {
     static const float k[6] = {1.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
+    if (fsr_simple(mode)) { static const float q[3] = {1.0f / 0.9f, 1.0f / 0.8f, 1.0f / 0.7f}; return F.ok < 0 ? 1.0f : q[mode - 21]; }
     if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [witchtime] issue 190: dlaa .. dlss_ultra_performance (6 .. 10), fsr4 .. fsr4_ultra_performance (11 .. 15) and xess .. xess_ultra_performance (16 .. 20) draw at the scale of the FSR 3.1 mode of the same rank, which runs in their place where they cannot */
     if (mode < 2 || mode > 5 || F.ok < 0) return 1.0f;      /* (FSR failing after this was latched: fsr_run applies the scales again) */
     if (V.device && fsr_unable()) return 1.0f;      /* fsr_setup's checks, once the device is made */
@@ -385,6 +388,10 @@ static void fsr_resize(int w, int h, int uw, int uh, VkFormat col) {      /* the
     LONG64 t0 = tk(); int made = 0, lut_new = 0;
     F.blit =!fmt_supported(col, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
     for (int i = 0; i < FI_N; i++) {
+        if (F.simple && i != FI_OUT && i != FI_SHARP && i != FI_LVL && i != FI_MV) {      /* [witchtime] a scaleNN mode: FSR's own images not made (memory) */
+            if (F.img[i].vt) { vt_garbage(F.img[i].vt); memset(&F.img[i], 0, sizeof F.img[i]); }
+            continue;
+        }
         int s = k_fi[i].size, lvl = s == 5 && (F.luw != uw || F.luh != uh), iw = s == 0 ? w : s == 4 ? uw : s == 1 ? w / 2 : s == 3 ? 128 : lvl ? F.luw : 1, ih = s == 0 ? h : s == 4 ? uh : s == 1 ? h / 2 : lvl ? F.luh : 1, lv = 1;
         if (i == FI_SPD) { int m = iw > ih ? iw : ih; while (m > 1) { m >>= 1; lv++; } }      /* AMD: the whole chain */
         VkFormat f = i == FI_OUT || i == FI_SHARP || i == FI_LVL ? (F.blit ? VK_FORMAT_R16G16B16A16_SFLOAT : col) : k_fi[i].f;
@@ -529,7 +536,8 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     fsr_barrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);      /* FI_OUT: an earlier tonemap's read, fsr_up_view's blit */
     int lvl_new = luw != F.luw || luh != F.luh;
     F.luw = luw; F.luh = luh;
-    if (w != F.w || h != F.h || uw != F.uw || uh != F.uh || lvl_new || !F.img[FI_OUT].vt || (!F.blit && F.img[FI_OUT].vt->fmt != vc->fmt)) fsr_resize(w, h, uw, uh, vc->fmt);
+    int simple = fsr_simple(g_rs_mode);
+    if (w != F.w || h != F.h || uw != F.uw || uh != F.uh || lvl_new || simple != F.simple || !F.img[FI_OUT].vt || (!F.blit && F.img[FI_OUT].vt->fmt != vc->fmt)) { F.simple = simple; fsr_resize(w, h, uw, uh, vc->fmt); }
     F.col = col;
     LONG64 now = tk();
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
@@ -606,6 +614,21 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
         F.col_layout = vc->layout; F.depth_layout = vd->layout;
     }
     /* clears (AMD: on the first run, on a reset, and the three of every frame) */
+    if (simple) {                                   /* [witchtime] iOS, a scaleNN mode: the scene up to the output in one linear step; no FSR, no jitter */
+        F.fresh = 0;
+        if (gfx_options()->frame_gen) {             /* frame generation still wants the camera's vectors */
+            fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+            fsr_dispatch(P_MV, (uint32_t)(w + 7) / 8, (uint32_t)(h + 7) / 8);
+            fg_scene(vd, w, h, reset, mm, jx, jy);
+        }
+        vt_layout(vc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkImageBlit b; memset(&b, 0, sizeof b);
+        b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
+        b.srcOffsets[1].x = w; b.srcOffsets[1].y = h; b.dstOffsets[1].x = uw; b.dstOffsets[1].y = uh; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
+        vkCmdBlitImage(R.cmd, vc->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, F.img[FI_OUT].vt->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+        fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+        goto finish;
+    }
     if (F.fresh) { for (int i = 0; i < FI_N; i++) if (i != FI_LUT) fsr_clear(i, 0, 0, 0); fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT); }
     if (reset) { fsr_clear(fsr_res(R_ACC_S), 0, 0, 0); fsr_clear(FI_INFO, -1.0f, 1.0f, 0); F.resets++; }
     fsr_clear(FI_PREVD, 0, 0, 0x3f800000u);         /* 1.0f as bits: the farthest depth, before the atomic minimum (depth not inverted) */
@@ -635,6 +658,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     fsr_dispatch(P_ACC, (uint32_t)(uw + 7) / 8, (uint32_t)(uh + 7) / 8);      /* at the output's size (AMD: dispatchDst) */
     F.res_index = (F.res_index + 1) % 16;
     }
+finish:
     F.out = FI_OUT;
     if (gfx_options()->sharpness > 0.0f) {         /* issue 119: after any of the three upscalers; the lobe's scale as FSR 2 has it, 2 stops down at 0 */
         float u[4] = {exp2f(2.0f * gfx_options()->sharpness - 2.0f), (float)uw, (float)uh, 0.0f};
@@ -674,6 +698,11 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
         VkImageCopy c; memset(&c, 0, sizeof c);
         c.srcSubresource = c.dstSubresource = sl; c.extent.width = (uint32_t)w; c.extent.height = (uint32_t)h; c.extent.depth = 1;
         vkCmdCopyImage(R.cmd, fo->img, VK_IMAGE_LAYOUT_GENERAL, vc->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    }
+    if (simple) {                                  /* no jitter: nothing gathers frames */
+        R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;
+        if (F.runs++ == 0) printf("nvn_vk_fsr: the scene at %dx%d brought up to %dx%d in one linear step%s (no FSR: %s)\n", w, h, uw, uh, gfx_options()->sharpness > 0.0f ? " and sharpened" : "", k_upscaler_name(g_rs_mode));
+        return;
     }
     game_fsr_w = w; game_fsr_h = h;
     if (F.runs++ == 0) printf("nvn_vk_fsr: first run at %dx%d to %dx%d (%d jitter phases) before a %s draw, jitter %.3f, %.3f px\n", w, h, uw, uh, game_fsr_phases, fx == FX_DOWN ? "bloom downsample" : "tonemap",

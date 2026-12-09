@@ -249,8 +249,10 @@ static const char *const k_default_ini =
 ";   one from a game that has XeSS). Without it, or where XeSS cannot run, the FSR 3.1 mode of the same name runs instead.\r\n"
 ";   Applies when the PC settings panel closes.\r\n"
 #ifdef WT_IOS
-";   iOS: off. FSR 3.1 to the screen cost 7 ms a frame (35 % of the GPU); frame generation keeps its motion vectors anyway.\r\n"
-"upscaler = off\r\n"
+";   iOS: off | scale90 | scale80 | scale70: the scene at 90 / 80 / 70 % of the screen's pixels across, brought up to the\r\n"
+";   screen in one linear step and sharpened (sharpness); the HUD and text stay at the screen's. scale80 by default: about a\r\n"
+";   third fewer pixels, the heat that slowed long fights. FSR 3.1 to the screen cost 7 ms a frame on the phone.\r\n"
+"upscaler = scale80\r\n"
 #else
 "upscaler = off\r\n"
 #endif
@@ -259,7 +261,11 @@ static const char *const k_default_ini =
 ";   0: the picture as the upscaler gives it. Above 0 it is sharpened after the upscaler, FSR 3.1, DLSS, FSR 4 or XeSS\r\n"
 ";   alike (AMD's RCAS filter): 100 is the strongest. High values can show bright outlines and more noise. Applies while\r\n"
 ";   the game runs.\r\n"
+#ifdef WT_IOS
+"sharpness = 40\r\n"
+#else
 "sharpness = 0\r\n"
+#endif
 "\r\n"
 "; frame_generation = off | on      (Vulkan, Windows; experimental, untested)\r\n"
 ";   A generated picture is shown between every two frames of the game, so the screen gets twice the game's frame rate.\r\n"
@@ -389,12 +395,13 @@ static void opt_path(char *out) {
     snprintf(tmp, sizeof tmp, "%s\\..\\config\\graphics.ini", exe);
     if (!_fullpath(out, tmp, MAX_PATH)) snprintf(out, MAX_PATH, "%s", tmp);
 }
-static const char *const k_upscaler[21] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
+static const char *const k_upscaler[24] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
                                            "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",      /* [witchtime] issue 190: 6 .. 10 (nvn_vk_dlss.c) */
                                            "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance",      /* [witchtime] 11 .. 15 (nvn_vk_fsr4.c) */
-                                           "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance"};      /* [witchtime] 16 .. 20 (nvn_vk_xess.c) */
+                                           "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",      /* [witchtime] 16 .. 20 (nvn_vk_xess.c) */
+                                           "scale90", "scale80", "scale70"};      /* [witchtime] iOS: 21 .. 23, the scene at 90 / 80 / 70 % of the picture, a linear step up (and the sharpening) instead of FSR (nvn_vk_fsr.c fsr_run) */
 static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOptions.upscaler; an unknown value is off */
-    for (int i = 1; i < 21; i++) if (!_stricmp(v, k_upscaler[i])) return i;
+    for (int i = 1; i < 24; i++) if (!_stricmp(v, k_upscaler[i])) return i;
     return 0;
 }
 static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "test") ? 3 : 0; }      /* (on: by frame_generator, below) */      /* [witchtime] GfxOptions.frame_gen (test: WT_FRAMEGEN only, the real frame twice) */
@@ -417,7 +424,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     o->frame_gen_on = 0; o->frame_gen_kind = 1;      /* the game's own 60 first; on: 60 made between them (nvn_vk_fg.c, our generator) on the 120 Hz screen */
     o->aniso = 0; o->texture_lod_bias = 0.0f;      /* the game's own filtering, as on the console */
     o->aspect_ratio = -1.0f; o->hud_centre = 1;      /* the phone's shape (more at the sides), the HUD in the middle 16:9 */
-    o->upscaler = upscaler_of("off");              /* the scene at the screen's pixels, no FSR (FSR 3.1 was 7 ms) */
+    o->upscaler = upscaler_of("scale80");          /* the scene at 80 % of the screen's pixels across, a linear step up and the sharpening (FSR 3.1 was 7 ms) */
+    o->sharpness = 0.4f;
     o->no_deband = 1;                              /* [witchtime] the console's picture; a full-screen pass at 2868x1320 */
 #endif
 #ifdef __ANDROID__

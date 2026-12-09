@@ -111,6 +111,68 @@ typedef struct {
 #else
 #define IOSD(ios, other) other
 #endif
+#ifdef WT_IOS
+#define IOSK(en, ko) (ko)
+#else
+#define IOSK(en, ko) (en)
+#endif
+#ifdef WT_IOS
+/* [witchtime] iOS: the panel in Korean. Rows by their key (label, help); value names and the panel's own words by the English */
+static const char *const k_kr_rows[][3] = {
+    {"film_grain", "필름 그레인", "게임의 움직이는 노이즈 효과예요. 끄면 깨끗한 화면이 되고, 가장자리 어둡게 하기(비네트)는 남아요."},
+    {"upscaler", "렌더 해상도", "게임 장면을 아이폰 해상도의 몇 %로 그릴지예요. 낮출수록 GPU가 덜 일하고 덜 뜨거워져 60fps를 오래 지켜요. HUD와 글자는 항상 아이폰 해상도예요. 패널을 닫으면 적용돼요."},
+    {"sharpness", "선명도", "렌더 해상도가 100%보다 낮을 때 확대한 장면을 선명하게 다듬어요. 너무 높이면 밝은 테두리와 노이즈가 보일 수 있어요."},
+    {"frame_generation", "프레임 생성", "게임의 두 프레임 사이에 그림 한 장을 만들어 120Hz 화면에 120장을 보여줘요. 입력 지연이 반 프레임쯤 늘고 GPU가 더 일해요. 기본은 꺼짐: 게임 자체 60fps가 먼저예요."},
+    {"aspect_ratio", "화면 비율", "고정: 게임 원래의 16:9. 해제: 아이폰 화면 모양 그대로, 양옆이 더 보여요. 다음 실행부터 적용돼요."},
+    {"hud_area", "HUD 위치", "16:9가 아닐 때. 화면 전체: 체력, 게이지, 점수가 화면 가장자리에. 가운데: 가운데 16:9 영역 안에."},
+    {"frame_time_overlay", "성능 표시", "오른쪽 위에 최근 1초의 프레임 레이트와 프레임 시간을 보여줘요."},
+    {"volume", "볼륨", "게임 소리 크기예요. 100%가 게임 원래 크기이고, 그 이상은 큰 소리가 찢어질 수 있어요."},
+    {"language", "언어", "게임 언어예요. 자동은 아이폰 언어를 따라가요. 다음 실행부터 적용돼요."},
+    {"quit", "게임 종료", "저장 중인 게 있으면 마친 뒤 앱을 닫아요. 마지막 저장 이후 진행은 사라져요. 한 번 더 눌러야 종료돼요."},
+    {"bind_character", "캐릭터", "캐릭터마다 버튼 배치를 따로 가져요."},
+    {"bind_preset", "프리셋", "게임의 네 가지 조작 타입에서 시작해요. 게임 설정: 따로 배치하지 않고 저장 데이터의 설정 그대로."},
+    {"button_prompts", "버튼 표시", "게임이 보여주는 버튼 모양이에요. 자동은 쓰고 있는 컨트롤러를 따라가요."},
+    {"swap_confirm", "결정/취소 바꾸기", "메뉴에서 B로 결정, A로 돌아가기로 바꿔요. 게임플레이 조작은 그대로예요. 이 패널은 다음에 열 때부터 따라가요."},
+    {"layout", "버튼 배치 기준", "위치: 오른쪽 버튼이 A (스위치처럼). 표기: A라고 적힌 버튼이 A (플레이스테이션은 X 버튼). 버튼 표시도 따라가요."},
+    {"deadzone", "스틱 데드존", "스틱을 얼마나 움직여야 게임이 알아채는지예요(양쪽 스틱). 캐릭터나 카메라가 저절로 움직이면 올리세요."},
+    {"controls", "버튼 다시 설정", "베요네타와 비올라의 게임플레이 버튼을 모두 다시 정해요. 메뉴 조작은 그대로이고, 게임 안 버튼 표시도 바뀐 대로 나와요."},
+    {"bind_punch", "펀치", NULL}, {"bind_kick", "킥", NULL}, {"bind_jump", "점프", NULL}, {"bind_shoot", "사격", NULL},
+    {"bind_dodge", "회피", NULL}, {"bind_demon", "데몬 슬레이브", NULL}, {"bind_weapon", "무기 전환", NULL}, {"bind_stance", "스탠스 체인지", NULL},
+    {"bind_lock", "카메라 / 록온", NULL}, {"bind_way", "웨이포인트", NULL}, {"bind_d1", "데몬 선택, 왼쪽", NULL}, {"bind_d2", "데몬 선택, 위", NULL},
+    {"bind_d3", "데몬 선택, 오른쪽", NULL}, {"bind_taunt", "도발", NULL}, {"bind_sub", "서브 화면", NULL}, {"bind_pause", "일시정지", NULL},
+};
+static const char *const k_kr_words[][2] = {
+    {"100 % (iPhone)", "100% (아이폰 해상도)"}, {"On", "켬"}, {"Off", "끔"}, {"Auto", "자동"}, {"Open", "열기"}, {"Quit", "종료"}, {"Fixed", "고정"}, {"Unlocked", "해제"},
+    {"Full Screen", "화면 전체"}, {"Centered", "가운데"}, {"Muted", "음소거"}, {"English", "영어"}, {"French", "프랑스어"}, {"German", "독일어"},
+    {"Italian", "이탈리아어"}, {"Spanish", "스페인어"}, {"Japanese", "일본어"}, {"Korean", "한국어"}, {"Chinese (Simp.)", "중국어 (간체)"},
+    {"Chinese (Trad.)", "중국어 (번체)"}, {"Russian", "러시아어"}, {"Bayonetta", "베요네타"}, {"Viola", "비올라"}, {"Game's setting", "게임 설정"},
+    {"Type A", "타입 A"}, {"Type B", "타입 B"}, {"Type C", "타입 C"}, {"Type D", "타입 D"}, {"Position", "위치"}, {"Printed letter", "표기"},
+    {"Block", "가드"}, {"Summon Cheshire", "체셔 소환"}, {"Not used", "쓰지 않음"},
+    {"Press a button\xE2\x80\xA6", "버튼을 누르세요\xE2\x80\xA6"}, {"Press again to quit", "한 번 더 누르면 종료"},
+    {"PC Settings", "설정"}, {"Graphics", "그래픽"}, {"Controls", "조작"}, {"Controls  \xE2\x80\xBA  Rebind buttons", "조작  \xE2\x80\xBA  버튼 다시 설정"},
+    {"Each character keeps a layout.", "캐릭터마다 배치를 따로 가져요."}, {"The game waits while this is open.", "이 화면이 열려 있는 동안 게임은 멈춰 있어요."},
+    {"Change", "변경"}, {"Close", "닫기"}, {"Back", "뒤로"}, {"F1  \xC2\xB7  Start + Select", "가이드 버튼  \xC2\xB7  위쪽 가운데 메뉴 버튼"},
+    {"Applied and saved", "적용하고 저장했어요"}, {"Saved; applies when this panel closes", "저장했어요. 패널을 닫으면 적용돼요"},
+    {"Saved; applies at the next start", "저장했어요. 다음 실행부터 적용돼요"},
+    {"Press the button for this, on the pad. Esc leaves it as it is.", "이 동작에 쓸 컨트롤러 버튼을 누르세요."},
+};
+static const char *kr_word(const char *en) {
+    if (!en) return en;
+    for (size_t i = 0; i < sizeof k_kr_words / sizeof k_kr_words[0]; i++) if (!strcmp(en, k_kr_words[i][0])) return k_kr_words[i][1];
+    return en;
+}
+static const char *kr_row(const char *key, int what, const char *en) {      /* what: 1 the label, 2 the help */
+    for (size_t i = 0; i < sizeof k_kr_rows / sizeof k_kr_rows[0]; i++) if (!strcmp(key, k_kr_rows[i][0])) return k_kr_rows[i][what] ? k_kr_rows[i][what] : en;
+    return en;
+}
+#define TRW(x) kr_word(x)
+#define TRL(i, x) kr_row(k_rows[i].key, 1, x)
+#define TRH(i, x) kr_row(k_rows[i].key, 2, x)
+#else
+#define TRW(x) (x)
+#define TRL(i, x) (x)
+#define TRH(i, x) (x)
+#endif
 static const Row k_rows[] = {
     {"window", "Display mode", "Windowed: a window of the size below. Borderless and fullscreen cover the monitor the window is on.", NULL, "windowed", A_WINDOW, 0,
      {"windowed", "borderless", "fullscreen"}, {"Windowed", "Borderless", "Fullscreen"}},
@@ -128,9 +190,9 @@ static const Row k_rows[] = {
     {"film_grain", "Film grain", "The game's moving noise over the picture. Off: a clean picture; the vignette stays.", NULL, "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}},
 #ifdef WT_IOS
-    {"upscaler", "Upscaling", "FSR 3.1. Native AA smooths jagged edges, shimmer and fading objects over frames. Quality to Ultra Performance draw the scene smaller and upscale it: less GPU time and heat. Applies when this panel closes.", "WT_UPSCALER", "fsr3_quality", A_SCALE, 0,
-     {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance"},
-     {"Off", "FSR 3 Native AA", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance", "FSR 3 Ultra Performance"}},      /* [witchtime] iOS: no DLSS / FSR 4 libraries there */
+    {"upscaler", "Render resolution", "The scene at this share of the iPhone's resolution, brought up to it and sharpened; the HUD and text stay at the iPhone's. Applies when this panel closes.", "WT_UPSCALER", "scale80", A_SCALE, 0,
+     {"off", "scale90", "scale80", "scale70"},
+     {"100 % (iPhone)", "90 %", "80 %", "70 %"}},      /* [witchtime] iOS: a linear step up and RCAS instead of FSR 3.1 (7 ms a frame on the phone; nvn_vk_fsr.c fsr_run) */
 #else
     {"upscaler", "Upscaling", "Experimental: FSR 3.1, DLSS, FSR 4 or XeSS. Native AA smooths jagged edges, shimmer and fading objects over frames. Quality to Ultra Performance draw the scene smaller and upscale it (above 900p). DLAA and DLSS (Windows and Linux), FSR 4 and XeSS (Windows) need their vendor's files beside witch-time (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings download them), else FSR 3.1 runs. Applies when this panel closes.", "WT_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
@@ -138,7 +200,7 @@ static const Row k_rows[] = {
      {"Off", "FSR 3 Native AA", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance", "FSR 3 Ultra Performance", "DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "DLSS Ultra Performance",
       "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance", "XeSS Native AA", "XeSS Quality", "XeSS Balanced", "XeSS Performance", "XeSS Ultra Performance"}},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
 #endif
-    {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 3, DLSS, FSR 4 or XeSS alike). Needs Upscaling on. High values can show bright outlines and more noise.", "WT_SHARPNESS", "0", A_LIVE, 0,
+    {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 3, DLSS, FSR 4 or XeSS alike). Needs Upscaling on. High values can show bright outlines and more noise.", "WT_SHARPNESS", IOSD("40", "0"), A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
 #ifdef WT_IOS
     {"frame_generation", "Frame generation", "A picture made between every two frames of the game: 120 on the screen from the game's 60, about half a frame more delay. Things that move on their own keep their place in the made pictures. Off by default: the game's own 60 first.", "WT_FRAMEGEN", "off", A_LIVE, 0,
@@ -257,6 +319,7 @@ int pcmenu_key_hidden(const char *key) {
     /* [witchtime] iOS: always the whole screen at its refresh, no HDR path, no DLLs for frame generation, stereo sound, no
      * keyboard or mouse (docs/IOS.md, "Settings") */
     static const char *const k[] = {"window", "size", "vsync", "frame_generator", "frame_generation_hud", "hdr", "hdr_paper_white", "hdr_peak",
+                                    "frame_rate", "resolution_scale", "model_lod", "deband",      /* 60 fixed (120 is frame generation's); the iPhone's resolution (Render resolution: the scene's share); heavier than the console; not the console's picture */
                                     "aspect", "audio_output", "kb_controls", "kb_reset", "mouse_camera", "mouse_sensitivity", "mouse_invert_y", "mouse_spin"};
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (!strcmp(key, k[i])) return 1;
 #elif defined(__ANDROID__)
@@ -769,8 +832,8 @@ static const char *pad_name(int b) {                       /* the button on a pa
 }
 static const char *row_label(int i) {                      /* the words of the game's own picture of the pad for Viola, who has no weapons or demons */
     int s = k_rows[i].slot;
-    if (k_rows[i].apply != A_BIND || !g_ch) return k_rows[i].label;
-    return s == RB_R ? "Block" : s == RB_ZL ? "Summon Cheshire" : s == RB_L || (s >= 12 && s <= 14) ? "Not used" : k_rows[i].label;
+    if (k_rows[i].apply != A_BIND || !g_ch) return TRL(i, k_rows[i].label);
+    return TRW(s == RB_R ? "Block" : s == RB_ZL ? "Summon Cheshire" : s == RB_L || (s >= 12 && s <= 14) ? "Not used" : NULL) ? TRW(s == RB_R ? "Block" : s == RB_ZL ? "Summon Cheshire" : s == RB_L || (s >= 12 && s <= 14) ? "Not used" : NULL) : TRL(i, k_rows[i].label);
 }
 static const char *kb_vk_label(int vk, char *out, size_t cap) {
     vk &= 0xff;
@@ -826,8 +889,8 @@ static const char *kb_vk_label(int vk, char *out, size_t cap) {
     }
 }
 static const char *val_name(int i) {
-    if (i == g_cap) return "Press a button\xE2\x80\xA6";
-    if (k_rows[i].apply == A_QUIT && g_quit_ask) return "Press again to quit";
+    if (i == g_cap) return TRW("Press a button\xE2\x80\xA6");
+    if (k_rows[i].apply == A_QUIT && g_quit_ask) return TRW("Press again to quit");
     if (k_rows[i].apply == A_KB_RESET && g_quit_ask) return "Press again to reset";
     if (k_rows[i].apply == A_KB) return "";               /* (its two boxes are drawn by the row) */
     if (k_rows[i].apply == A_BIND) return pad_name(g_cur[i]);
@@ -836,7 +899,7 @@ static const char *val_name(int i) {
         snprintf(b, sizeof b, "%dp", (int)(atof(k_rows[i].val[g_cur[i]]) * 496 + 0.5));
         return b;
     }
-    return g_cur[i] >= 0 ? k_rows[i].name[g_cur[i]] : g_raw[i];
+    return g_cur[i] >= 0 ? TRW(k_rows[i].name[g_cur[i]]) : g_raw[i];
 }
 static int row_restart(int i) {                            /* a value that is not the running one yet */
     if (g_cur[i] == g_start[i]) return 0;
@@ -962,8 +1025,8 @@ static void draw_panel_words(int W, int H, float s) {
     float edge = 360 * s;                                  /* (panel_wheel's) */
     int ty = (int)(40 * s), tx = (int)(edge + 40 * TAN22 * s + 76 * s);
     float ttl = 32 * s;
-    if (g_page >= 2) text(&g_f_ui, tx, ty - (int)(14 * s), g_page == 3 ? "Controls  \xE2\x80\xBA  Rebind keys" : "Controls  \xE2\x80\xBA  Rebind buttons", 14 * s, C_VIOLET, 2 * s);
-    text(&g_f_head, tx, ty + (int)(ttl * 0.78f), "PC Settings", ttl, C_INK, 0);
+    if (g_page >= 2) text(&g_f_ui, tx, ty - (int)(14 * s), TRW(g_page == 3 ? "Controls  \xE2\x80\xBA  Rebind keys" : "Controls  \xE2\x80\xBA  Rebind buttons"), 14 * s, C_VIOLET, 2 * s);
+    text(&g_f_head, tx, ty + (int)(ttl * 0.78f), TRW("PC Settings"), ttl, C_INK, 0);
     /* the pages: tabs right of the title, between the names of the buttons that change page */
     static const char *const pages[2] = {"Graphics", "Controls"};
     const char *kl = g_fam == 4 ? "Q" : pad_name(RB_L), *kr = g_fam == 4 ? "E" : pad_name(RB_R);
@@ -971,15 +1034,15 @@ static void draw_panel_words(int W, int H, float s) {
     float px1 = W - 50 * s - text_w(&g_f_uib, kr, 14 * s, 1 * s);
     text(&g_f_uib, px1, pb, kr, 14 * s, C_MUTE, 1 * s);
     for (int p = 1; p >= 0; p--) {
-        float w = text_w(&g_f_uib, pages[p], 20 * s, 0);
+        float w = text_w(&g_f_uib, TRW(pages[p]), 20 * s, 0);
         px1 -= w + 24 * s;
-        text(&g_f_uib, px1, pb, pages[p], 20 * s, p == (g_page != 0) ? C_INK : C_MUTE, 0);
+        text(&g_f_uib, px1, pb, TRW(pages[p]), 20 * s, p == (g_page != 0) ? C_INK : C_MUTE, 0);
         if (p == (g_page != 0)) rect((int)px1, pb + (int)(7 * s), (int)w, (int)ceilf(2 * s), C_VIOLET, 1);
         g_tab_r[p][0] = (int)(px1 - 12 * s); g_tab_r[p][1] = pb - (int)(26 * s); g_tab_r[p][2] = (int)(w + 24 * s); g_tab_r[p][3] = (int)(40 * s);
     }
     text(&g_f_uib, px1 - 24 * s - text_w(&g_f_uib, kl, 14 * s, 1 * s), pb, kl, 14 * s, C_MUTE, 1 * s);
     hgrad_a(tx, ty + (int)(ttl * 1.05f), (int)(190 * s), 1, C_VIOLET, C_VIOLET, 0.5f, 0.1f);
-    text(&g_f_ui, tx, ty + (int)(ttl * 1.05f + 22 * s), g_page == 3 ? "First and second key. Actions as in the game's Control Type A." : g_page == 2 ? "Each character keeps a layout." : "The game waits while this is open.", 15 * s, C_MUTE, 1 * s);
+    text(&g_f_ui, tx, ty + (int)(ttl * 1.05f + 22 * s), TRW(g_page == 3 ? "First and second key. Actions as in the game's Control Type A." : g_page == 2 ? "Each character keeps a layout." : "The game waits while this is open."), 15 * s, C_MUTE, 1 * s);
     /* the rows: a staircase down the diagonal, both ends stepping as the launcher's rows do; the last ends 50 from the edge */
     float band_y = H - 126 * s, top = nshow > 9 ? 136 * s : 200 * s, rowh = 50 * s;
     if (top + nshow * rowh > band_y - 40 * s) rowh = (band_y - 40 * s - top) / nshow;
@@ -1043,8 +1106,8 @@ static void draw_panel_words(int W, int H, float s) {
     if (g_lock_why[g_sel] == 1) { snprintf(st_txt, sizeof st_txt, "Set by the environment variable %s", k_rows[g_sel].env); sc = C_MUTE; }
     else if (g_lock_why[g_sel] == 3) { snprintf(st_txt, sizeof st_txt, "Borderless and fullscreen use the monitor's size"); sc = C_MUTE; }
     else if (g_lock_why[g_sel] == 2) { snprintf(st_txt, sizeof st_txt, "Set by profile = low in graphics.ini"); sc = C_MUTE; }
-    else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "Saved; applies %s", k_rows[g_sel].apply == A_SCALE ? "when this panel closes" : "at the next start"); dot = 1; }
-    else if (g_cur[g_sel] != g_start[g_sel]) snprintf(st_txt, sizeof st_txt, "Applied and saved");
+    else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "%s", TRW(k_rows[g_sel].apply == A_SCALE ? "Saved; applies when this panel closes" : "Saved; applies at the next start")); dot = 1; }
+    else if (g_cur[g_sel] != g_start[g_sel]) snprintf(st_txt, sizeof st_txt, "%s", TRW("Applied and saved"));
     if (st_txt[0]) {
         float px = 16 * s, w = text_w(&g_f_ui, st_txt, px, 0.5f * s), xr = W - 50 * s - 22 * s;
         int sb = y + (int)(28 * s);
@@ -1053,7 +1116,7 @@ static void draw_panel_words(int W, int H, float s) {
     }
     /* the message band: the chosen row's help, one line when it fits right of the stripe, else two; the hint band: the buttons */
     bands(W, H, s, C_BAND, 0.78f, C_FOOT, 0.94f);
-    const char *help = g_cap < 0 ? k_rows[g_sel].help : k_rows[g_cap].apply == A_KB ? "Press the key or mouse button for this. Esc leaves it as it is." : "Press the button for this, on the pad. Esc leaves it as it is.";
+    const char *help = g_cap < 0 ? TRH(g_sel, k_rows[g_sel].help) : TRW(k_rows[g_cap].apply == A_KB ? "Press the key or mouse button for this. Esc leaves it as it is." : "Press the button for this, on the pad. Esc leaves it as it is.");
     float hpx = 20 * s, hw = text_w(&g_f_ui, help, hpx, 1.5f * s), bx = edge + (band_y + 26 * s) * TAN22 + 60 * s, bw = W - 40 * s - bx;
     if (hw <= bw) text(&g_f_ui, bx + (bw - hw) / 2, (int)(band_y + 26 * s + hpx * 0.35f), help, hpx, C_WHITE, 1.5f * s);
     else {
@@ -1064,10 +1127,10 @@ static void draw_panel_words(int W, int H, float s) {
     }
     int fb = (int)(H - 37 * s + 7 * s);
     float fpx = 20 * s;
-    text(&g_f_ui, edge + fb * TAN22 + 70 * s, fb, "F1  \xC2\xB7  Start + Select", 15 * s, C_MUTE, 1 * s);
-    const char *close = g_page >= 2 && !g_direct ? "Back" : "Close";
-    float wc = hint_btn(0, fb, fpx, g_swap ? 1 : 0, "Change", C_INK, C_PEARL, C_INK, 0), wb = hint_btn(0, fb, fpx, g_swap ? 0 : 1, close, C_INK, C_PEARL, C_INK, 0), x = W - 60 * s - wc - 30 * s - wb;
-    hint_btn(x, fb, fpx, g_swap ? 1 : 0, "Change", C_INK, C_PEARL, C_INK, 1);
+    text(&g_f_ui, edge + fb * TAN22 + 70 * s, fb, TRW("F1  \xC2\xB7  Start + Select"), 15 * s, C_MUTE, 1 * s);
+    const char *close = TRW(g_page >= 2 && !g_direct ? "Back" : "Close");
+    float wc = hint_btn(0, fb, fpx, g_swap ? 1 : 0, TRW("Change"), C_INK, C_PEARL, C_INK, 0), wb = hint_btn(0, fb, fpx, g_swap ? 0 : 1, close, C_INK, C_PEARL, C_INK, 0), x = W - 60 * s - wc - 30 * s - wb;
+    hint_btn(x, fb, fpx, g_swap ? 1 : 0, TRW("Change"), C_INK, C_PEARL, C_INK, 1);
     x += wc + 30 * s;
     g_close_r[0] = (int)(x - 10 * s); g_close_r[1] = fb - (int)(30 * s); g_close_r[2] = (int)(wb + 20 * s); g_close_r[3] = (int)(44 * s);
     hint_btn(x, fb, fpx, g_swap ? 0 : 1, close, C_INK, C_PEARL, C_INK, 1);
@@ -1095,11 +1158,7 @@ static void draw_hint(int W, int H) {
  * prepared; the render thread sets the numbers here about ten times a second and copies the panel over the frame. The
  * ground, the wheel and the words are drawn once a size (g_bg) and the numbers over a copy of it. */
 static struct { int on, pct, eta, reading, pct10, phase; long long done, total; char info[160]; } g_prep;
-#ifdef WT_IOS
-#define IOSK(en, ko) (ko)
-#else
-#define IOSK(en, ko) (en)
-#endif
+
 static void num_commas(char *o, size_t n, long long v) {      /* 38290 -> 38,290 */
     char d[32]; int L = snprintf(d, sizeof d, "%lld", v < 0 ? 0 : v), k = 0;
     for (int i = 0; i < L && k + 2 < (int)n; i++) { o[k++] = d[i]; if ((L - i - 1) % 3 == 0 && i < L - 1) o[k++] = ','; }
