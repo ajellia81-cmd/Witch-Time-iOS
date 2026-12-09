@@ -230,6 +230,7 @@ static VkResult cpf_make(int kind, uint64_t key, void *ci, void *out);
 static int cpf_count(uint64_t h);
 static void cpf_note(uint64_t h, int cached);
 static _Thread_local int t_cpf_nocache;            /* [witchtime] iOS: cpf_make without the pipeline cache (pipe_build for warm_main) */
+static volatile LONG64 g_mod_bytes;               /* [witchtime] the SPIR-V handed to vkCreateShaderModule (MoltenVK keeps a copy per module) */
 static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; NULL when the file is not there */
     char path[128];
     VkShaderModule mod = NULL;
@@ -247,6 +248,7 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
         VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         ci.codeSize = (size_t)n; ci.pCode = words;
         if (cpf_make(2, h, &ci, &mod) != VK_SUCCESS) mod = NULL;
+        else InterlockedAdd64(&g_mod_bytes, n);
     }
     free(words); fclose(fp);
     return mod;
@@ -268,6 +270,7 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     ci.codeSize = count * 4; ci.pCode = words;
     VkResult r = cpf_make(2, h, &ci, &mod);
     if (r != VK_SUCCESS && r != VK_CPF_FAULT) vk_fatal("vkCreateShaderModule", r);
+    if (r == VK_SUCCESS) InterlockedAdd64(&g_mod_bytes, (LONG64)(count * 4));
     g_spirv_free(words);
     if (r != VK_SUCCESS) return NULL;              /* [issue 368] the driver faulted on it: as when glslang rejects the text */
     InterlockedIncrement64(&R.modules);

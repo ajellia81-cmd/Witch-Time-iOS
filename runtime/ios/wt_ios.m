@@ -146,6 +146,54 @@ static void metal_cache_log(void) {
         fflush(stdout);
     }
 }
+/* [witchtime] where the footprint is: every region of the app by its VM tag (malloc's kinds, Metal and IOKit, untagged mmap),
+ * dirty plus compressed pages (what iOS counts against the app's limit), and the largest untagged ranges by address (the
+ * game's memory is mapped at its own addresses). Once a minute of play and when 600 MB are left. */
+static const char *vm_tag_name(unsigned t) {
+    switch (t) {
+    case 0: return "untagged mmap"; case 1: return "malloc"; case 2: return "malloc small"; case 3: return "malloc large"; case 4: return "malloc huge";
+    case 7: return "malloc tiny"; case 8: return "malloc large reusable"; case 9: return "malloc large reused"; case 11: return "malloc nano";
+    case 12: return "malloc medium"; case 20: return "mach msg"; case 21: return "IOKit"; case 30: return "stack"; case 31: return "guard";
+    case 32: return "shared pmap"; case 33: return "dylib"; case 35: return "Foundation"; case 40: return "CoreGraphics"; case 50: return "CoreServices";
+    case 60: return "dyld"; case 61: return "dyld malloc"; case 64: return "SQLite"; case 65: return "JavaScriptCore"; case 66: return "WebKit";
+    case 72: return "CoreAnimation"; case 73: return "Accelerate"; case 78: return "image IO"; case 80: return "CoreImage"; case 88: return "IOAccelerator (Metal)";
+    case 89: return "IOSurface"; case 90: return "libdispatch"; case 98: return "CoreMedia"; case 99: return "AudioToolbox"; default: return NULL;
+    }
+}
+static void vm_breakdown(void) {
+    static uint64_t by[256];
+    struct { vm_address_t a; uint64_t sz, dirty; } top[8];
+    memset(by, 0, sizeof by); memset(top, 0, sizeof top);
+    vm_address_t a = 0; vm_size_t sz = 0; natural_t depth = 0;
+    uint64_t pg = vm_kernel_page_size, total = 0;
+    for (int guard = 0; guard < 200000; guard++) {
+        vm_region_submap_info_data_64_t info; mach_msg_type_number_t c = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (vm_region_recurse_64(mach_task_self(), &a, &sz, &depth, (vm_region_recurse_info_t)&info, &c) != KERN_SUCCESS) break;
+        if (info.is_submap) { depth++; continue; }
+        uint64_t d = ((uint64_t)info.pages_dirtied + info.pages_swapped_out) * pg;
+        if (info.share_mode == SM_SHARED || info.share_mode == SM_TRUESHARED) d = (uint64_t)info.pages_swapped_out * pg;      /* (shared: mostly not the app's own) */
+        by[info.user_tag & 255] += d; total += d;
+        if ((info.user_tag & 255) == 0 && d > top[7].dirty) {
+            int k = 7; top[k].a = a; top[k].sz = sz; top[k].dirty = d;
+            for (; k > 0 && top[k].dirty > top[k - 1].dirty; k--) { __typeof__(top[0]) t = top[k]; top[k] = top[k - 1]; top[k - 1] = t; }
+        }
+        a += sz;
+    }
+    char b[900]; int o = snprintf(b, sizeof b, "ios: memory by kind (dirty + compressed, %llu MB in all):", (unsigned long long)(total >> 20));
+    for (int n = 0; n < 10; n++) {
+        int best = -1;
+        for (int t = 0; t < 256; t++) if (by[t] >= (16ull << 20) && (best < 0 || by[t] > by[best])) best = t;
+        if (best < 0) break;
+        const char *nm = vm_tag_name((unsigned)best);
+        o += nm ? snprintf(b + o, sizeof b - o, " %s %llu MB,", nm, (unsigned long long)(by[best] >> 20)) : snprintf(b + o, sizeof b - o, " tag %d %llu MB,", best, (unsigned long long)(by[best] >> 20));
+        by[best] = 0;
+        if (o > (int)sizeof b - 80) break;
+    }
+    printf("%s\n", b);
+    o = snprintf(b, sizeof b, "ios: memory, the largest untagged ranges:");
+    for (int k = 0; k < 8 && top[k].dirty; k++) o += snprintf(b + o, sizeof b - o, " %llx+%llu MB (%llu MB dirty),", (unsigned long long)top[k].a, (unsigned long long)(top[k].sz >> 20), (unsigned long long)(top[k].dirty >> 20));
+    printf("%s\n", b);
+}
 /* [witchtime] heat is CPU and GPU together: every 10 s of play, the app's CPU use and its busiest threads (by name), from the
  * kernel's per-thread usage (decayed over the last seconds; 100 % = one core) */
 static void cpu_log(void) {
@@ -191,6 +239,8 @@ static void *mem_watch(void *arg) {                     /* a line when the app's
         if (ph == 1 && (long long)(ms.size_in_use >> 20) >= 1000) nvn_vk_prep_suspects();
         {   static long long nm; if (ph == 2 && (nm++ % 2400) == 120) metal_cache_log(); }      /* the warm pass: 30 s in, then every 10 minutes */
         if (!ph && !g_hold && n % 40 == 20) cpu_log();      /* every 10 s of play */
+        {   static int low_said; int left = ios_mem_left_mb();
+            if ((!ph && !g_hold && n % 240 == 60) || (left < 600 && !low_said)) { vm_breakdown(); if (left < 600) low_said = 1; } }
         if (last < 0 || fp - last >= 150 || last - fp >= 150 || n % 120 == 0) {
             printf("ios: memory: %lld MB (malloc %llu MB, the rest the game's memory, Metal and the code), %d MB left before iOS ends the app; shaders: phase %d, %lld of %lld\n",
                    fp, (unsigned long long)(ms.size_in_use >> 20), ios_mem_left_mb(), ph, d, t);
