@@ -121,6 +121,7 @@ typedef struct {
 static const char *const k_kr_rows[][3] = {
     {"film_grain", "필름 그레인", "게임의 움직이는 노이즈 효과예요. 끄면 깨끗한 화면이 되고, 가장자리 어둡게 하기(비네트)는 남아요."},
     {"upscaler", "렌더 해상도", "게임 장면을 아이폰 해상도의 몇 %로 그릴지예요. 낮출수록 GPU가 덜 일하고 덜 뜨거워져 60fps를 오래 지켜요. HUD와 글자는 항상 아이폰 해상도예요. 패널을 닫으면 적용돼요."},
+    {"dynamic_resolution", "동적 해상도", "GPU가 몇 초 동안 계속 한 프레임 안에 일을 못 끝내면 렌더 해상도를 한 단계씩(최저 70%) 낮추고, 여유가 생기면 고른 렌더 해상도까지 다시 올려요. 바뀌는 순간 잠깐 멈칫할 수 있어요. HUD와 글자는 항상 아이폰 해상도예요."},
     {"sharpness", "선명도", "렌더 해상도가 100%보다 낮을 때 확대한 장면을 선명하게 다듬어요. 너무 높이면 밝은 테두리와 노이즈가 보일 수 있어요."},
     {"frame_generation", "프레임 생성", "게임의 두 프레임 사이에 그림 한 장을 만들어 120Hz 화면에 120장을 보여줘요. 입력 지연이 반 프레임쯤 늘고 GPU가 더 일해요. 기본은 꺼짐: 게임 자체 60fps가 먼저예요."},
     {"aspect_ratio", "화면 비율", "고정: 게임 원래의 16:9. 해제: 아이폰 화면 모양 그대로, 양옆이 더 보여요. 다음 실행부터 적용돼요."},
@@ -193,6 +194,8 @@ static const Row k_rows[] = {
     {"upscaler", "Render resolution", "The scene at this share of the iPhone's resolution, brought up to it and sharpened; the HUD and text stay at the iPhone's. Applies when this panel closes.", "WT_UPSCALER", "scale80", A_SCALE, 0,
      {"off", "scale90", "scale80", "scale70"},
      {"100 % (iPhone)", "90 %", "80 %", "70 %"}},      /* [witchtime] iOS: a linear step up and RCAS instead of FSR 3.1 (7 ms a frame on the phone; nvn_vk_fsr.c fsr_run) */
+    {"dynamic_resolution", "Dynamic resolution", "While the GPU needs more than a frame for seconds on end, the scene's share steps down (to 70 % at most) and back up to the chosen Render resolution once there is room. The HUD and text stay at the iPhone's.", NULL, "on", A_LIVE, 0,
+     {"on", "off"}, {"On", "Off"}},
 #else
     {"upscaler", "Upscaling", "Experimental: FSR 3.1, DLSS, FSR 4 or XeSS. Native AA smooths jagged edges, shimmer and fading objects over frames. Quality to Ultra Performance draw the scene smaller and upscale it (above 900p). DLAA and DLSS (Windows and Linux), FSR 4 and XeSS (Windows) need their vendor's files beside witch-time (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings download them), else FSR 3.1 runs. Applies when this panel closes.", "WT_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",

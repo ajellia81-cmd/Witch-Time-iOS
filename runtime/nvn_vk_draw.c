@@ -1198,6 +1198,7 @@ static float g_rs_r = -1.0f;                        /* render scale: rs_scale() 
                                                        images at the game's pixels: a raster smaller than the game's leaves texels out) */
 static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4, 16 .. 20 XeSS in the same order */
 static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
+static int g_dyn_mode = -1;                       /* [witchtime] iOS: the scene's share dynres_tick stepped to (an upscaler mode), -1 = the chosen one */
 static float rs_scale(void) {
     if (g_rs < 0) {
         const char *e = getenv("WT_VK_SCALE");
@@ -1207,7 +1208,7 @@ static float rs_scale(void) {
          * allowed up to 4.0; capped at 2.0 here (review 2026-10-16): 2.0 is the 4K case that was measured, the screen-class
          * targets' memory grows with the square of the scale and a failed vkAllocateMemory is fatal (vmem_alloc -> vkd_fail) */
         if (v > RS_MAX) v = RS_MAX;
-        g_rs_mode = gfx_options()->upscaler;
+        g_rs_mode = g_dyn_mode >= 0 ? g_dyn_mode : gfx_options()->upscaler;      /* [witchtime] iOS: dynres_tick's step, else the chosen mode */
         float r = v / fsr_ratio(g_rs_mode);
         g_rs_r = r >= 1.0f ? r : v < 1.0f ? v : 1.0f;
         MemoryBarrier();                            /* the workers read RS_ON: both scales before g_rs says they are made */
@@ -7389,9 +7390,50 @@ static void rtp_tick(void) {
 #else
 static void rtp_tick(void) {}
 #endif
+/* [witchtime] iOS: dynamic resolution (dynamic_resolution = on). The GPU's time per frame (g_ts_ns, the first to the last command
+ * of each command buffer) over each second: above 15.5 ms for 3 seconds on end, the scene's share steps down one level
+ * (100 -> 90 -> 80 -> 70 %, the upscaler's scaleNN modes); while the next level up would still fit in 13.5 ms (the time
+ * scaled by the pixels) for 15 seconds on end, it steps back up, never above the share chosen in the panel. A step makes
+ * the screen-size images again (rs_apply), a short stop; 4 seconds pass before the next second is judged. */
+int pcmenu_is_open(void);
+static void dynres_tick(void) {
+#ifdef WT_IOS
+    static const int lv[4] = {0, 21, 22, 23};     /* off (100 %), scale90, scale80, scale70 */
+    static const float share[4] = {1.0f, 0.9f, 0.8f, 0.7f};
+    static int user = -2, cur = -1, top = -1, hot, cool, quiet;
+    static LONG64 fr; static double ns0;
+    int want = gfx_options()->upscaler, ui = -1;
+    for (int i = 0; i < 4; i++) if (lv[i] == want) ui = i;
+    if (want != user || gfx_options()->no_dynres || ui < 0) {      /* a new choice, off, or not one of ours: the chosen share */
+        if (g_dyn_mode >= 0) { g_dyn_mode = -1; cmd_wait_all(); rs_apply(); printf("nvn_vk_dynres: the scene back at the chosen share (%s)\n", gfx_options()->no_dynres ? "dynamic resolution off" : "a new choice"); }
+        user = want; top = cur = ui; hot = cool = 0; quiet = 240; ns0 = g_ts_ns;
+        if (gfx_options()->no_dynres || ui < 0) return;
+    }
+    if (g_ts_on <= 0 || pcmenu_is_open()) { ns0 = g_ts_ns; return; }
+    if (quiet > 0) { quiet--; ns0 = g_ts_ns; fr = 0; return; }
+    if (++fr < 60) return;
+    double ms = (g_ts_ns - ns0) / 1e6 / (double)fr;
+    ns0 = g_ts_ns; fr = 0;
+    int to = -1;
+    if (ms > 15.5) { cool = 0; if (++hot >= 3 && cur < 3) to = cur + 1; }
+    else {
+        hot = 0;
+        float k = cur > top ? (share[cur - 1] * share[cur - 1]) / (share[cur] * share[cur]) : 99.0f;
+        if (cur > top && ms * k < 13.5) { if (++cool >= 15) to = cur - 1; } else cool = 0;
+    }
+    if (to < 0) return;
+    LONG64 t0 = tk();
+    cur = to; hot = cool = 0; quiet = 240;
+    g_dyn_mode = cur == top ? -1 : lv[cur];
+    cmd_wait_all(); rs_apply();
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    printf("nvn_vk_dynres: GPU %.1f ms a frame: the scene at %.0f %% of the iPhone's resolution (chosen %.0f %%; the step took %.0f ms)\n", ms, share[cur] * 100, share[top] * 100, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+#endif
+}
 static void vk_present2(void *arg, int progress) {
     rtp_tick();
-    if (!progress) tile_frame();                   /* [witchtime] a new frame's pass ordinals (the tile memory) */
+    if (!progress) tile_frame();
+    if (!progress) dynres_tick();                   /* [witchtime] a new frame's pass ordinals (the tile memory) */
     PresentJob *j = arg;
     static int shot = -2, every, shot_from, shot_to;
     if (!V.alive) return;
