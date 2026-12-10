@@ -431,7 +431,8 @@ static int fga_run(VTex *vt, VTex *out, int reset) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstBinding = (uint32_t)i; w[i].descriptorCount = 1; w[i].pImageInfo = &ii[i];
         w[i].descriptorType = i == 3 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : i == 4 ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     }
-    float k[4] = {(float)out->w, (float)out->h, reset ? 0.0f : -0.5f, 3.0f / 255.0f};      /* half a frame back: a point at q of the made picture is at q - mv/2 in frame N (mv: N to N-1); a reset (a cut): unmoved */
+    int wm = gfx_options()->fg_warp;      /* the menu's test (9fe04d93: doubled while the camera turned) */
+    float k[4] = {(float)out->w, (float)out->h, reset || wm == 2 ? 0.0f : wm == 1 ? 0.5f : -0.5f, 3.0f / 255.0f};      /* half a frame back: a point at q of the made picture is at q - mv/2 in frame N (mv: N to N-1); a reset (a cut): unmoved */
     vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GO.pipe);
     vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GO.pl, 0, 5, w);
     vkCmdPushConstants(R.cmd, GO.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof k, k);
