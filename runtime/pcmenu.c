@@ -321,7 +321,7 @@ int pcmenu_key_hidden(const char *key) {
 #ifdef WT_IOS
     /* [witchtime] iOS: always the whole screen at its refresh, no HDR path, no DLLs for frame generation, stereo sound, no
      * keyboard or mouse (docs/IOS.md, "Settings") */
-    static const char *const k[] = {"window", "size", "vsync", "frame_generator", "frame_generation_hud", "hdr", "hdr_paper_white", "hdr_peak",
+    static const char *const k[] = {"window", "size", "vsync", "frame_generation", "frame_generator", "frame_generation_hud",      /* frame generation: off for good (ceedd2a8: the camera's vectors fit 18 % of the moving pictures) */ "hdr", "hdr_paper_white", "hdr_peak",
                                     "frame_rate", "resolution_scale", "model_lod", "deband",      /* 60 fixed (120 is frame generation's); the iPhone's resolution (Render resolution: the scene's share); heavier than the console; not the console's picture */
                                     "aspect", "audio_output", "kb_controls", "kb_reset", "mouse_camera", "mouse_sensitivity", "mouse_invert_y", "mouse_spin"};
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (!strcmp(key, k[i])) return 1;

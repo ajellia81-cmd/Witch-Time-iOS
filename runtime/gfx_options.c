@@ -508,6 +508,9 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     {   const char *e = getenv("WT_FRAMEGEN");      /* [witchtime] issue 119 */
         int kind = o->frame_gen_kind ? o->frame_gen_kind : 1;
         o->frame_gen = e ? (!_stricmp(e, "on") ? kind : framegen_of(e)) : o->frame_gen_on ? kind : 0;
+#ifdef WT_IOS
+        o->frame_gen = 0; o->frame_gen_on = 0;      /* [witchtime] iOS: frame generation out (the menu row hidden; a value left in the file is not kept) */
+#endif
     }
     {   /* [witchtime] the mip bias: -1, or WT_TEXTURE_LOD_BIAS (-3 .. 3) */
         const char *e = getenv("WT_TEXTURE_LOD_BIAS");

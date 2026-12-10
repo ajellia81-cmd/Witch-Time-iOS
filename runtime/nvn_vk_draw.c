@@ -7487,19 +7487,21 @@ static void dynres_tick(void) {
     }
     if (g_ts_on <= 0 || pcmenu_is_open()) { ns0 = g_ts_ns; return; }
     if (quiet > 0) { quiet--; ns0 = g_ts_ns; fr = 0; return; }
-    if (++fr < 60) return;
+    /* [witchtime] half-second windows (ceedd2a8: 3 s over the line before the step, 1 % low 30 fps; a step now costs a frame,
+     * not 300 ms): down after 1 s over 15.5 ms, or at once over 17.5 (already late); up after 15 s with room */
+    if (++fr < 30) return;
     double ms = (g_ts_ns - ns0) / 1e6 / (double)fr;
     ns0 = g_ts_ns; fr = 0;
     int to = -1;
-    if (ms > 15.5) { cool = 0; if (++hot >= 3 && cur < 4) to = cur + 1; }
+    if (ms > 15.5) { cool = 0; if ((++hot >= 2 || ms > 17.5) && cur < 4) to = cur + 1; }
     else {
         hot = 0;
         float k = cur > top ? (share[cur - 1] * share[cur - 1]) / (share[cur] * share[cur]) : 99.0f;
-        if (cur > top && ms * k < 13.5) { if (++cool >= 15) to = cur - 1; } else cool = 0;
+        if (cur > top && ms * k < 13.5) { if (++cool >= 30) to = cur - 1; } else cool = 0;
     }
     if (to < 0) return;
     LONG64 t0 = tk();
-    cur = to; hot = cool = 0; quiet = 240;
+    cur = to; hot = cool = 0; quiet = 120;
     g_dyn_mode = cur == top ? -1 : lv[cur];
     cmd_wait_all(); rs_apply();
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
