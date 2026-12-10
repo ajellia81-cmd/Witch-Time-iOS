@@ -667,7 +667,40 @@ static void passwhy_report(void) {
     for (int i = 0; i < 96; i++) g_pwl[i].big = 0;
 }
 static void tile_pass_end(void);
-__attribute__((noinline)) static void pass_end_at(const char *f, int line) { if (R.in_pass) { passwhy_note(f, line); oq_end(); if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd); R.in_pass = 0; tile_pass_end(); R.pass_has_depth = 0; if (g_dump_on) dump_pass_end(); if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); } } }
+/* [witchtime] iOS (WT_VK_PASSWHY): the passes the scene pass (screen size with depth) is left for, by their targets, and how
+ * often the scene comes back right after one */
+static struct { int w, h, ncol, cf, dep; LONG64 n, back; } g_det[48];
+static int g_det_state; static Tex *g_det_depth; static int g_det_i = -1;
+static void detour_note(int w, int h, int has_depth) {
+    if (g_pw_on <= 0) return;
+    int big = w >= 1600 && has_depth;
+    if (g_det_state == 2 && g_det_i >= 0 && big && R.depth.tex == g_det_depth) g_det[g_det_i].back++;
+    g_det_state = 0; g_det_i = -1;
+    if (g_det_depth && !big) {
+        int cf = R.ncol && R.col[0].tex ? (int)R.col[0].tex->b.format : 0, i;
+        for (i = 0; i < 48; i++) {
+            if (g_det[i].n && g_det[i].w == w && g_det[i].h == h && g_det[i].ncol == R.ncol && g_det[i].cf == cf && g_det[i].dep == has_depth) break;
+            if (!g_det[i].n) { g_det[i].w = w; g_det[i].h = h; g_det[i].ncol = R.ncol; g_det[i].cf = cf; g_det[i].dep = has_depth; break; }
+        }
+        if (i < 48) { g_det[i].n++; g_det_i = i; g_det_state = 2; }
+    }
+    g_det_depth = NULL;
+}
+static void detour_left(void) { if (g_pw_on > 0 && R.pass_w >= 1600 && R.pass_has_depth) g_det_depth = R.depth.tex; }
+static void detour_report(void) {
+    if (g_pw_on <= 0) return;
+    LONG64 fr = nvn_front_frame_next(); if (fr < 1) fr = 1;
+    for (int k = 0; k < 12; k++) {
+        int best = -1;
+        for (int i = 0; i < 48; i++) if (g_det[i].n && (best < 0 || g_det[i].n > g_det[best].n)) best = i;
+        if (best < 0) break;
+        printf("nvn_vk_detour: the scene pass left for %dx%d, %d colour (format 0x%x)%s: %.2f a frame, the scene back right after it %.2f a frame\n", g_det[best].w, g_det[best].h, g_det[best].ncol, g_det[best].cf,
+               g_det[best].dep ? " + depth" : "", (double)g_det[best].n / (double)fr, (double)g_det[best].back / (double)fr);
+        g_det[best].n = 0;
+    }
+}
+static void detour_left(void);
+__attribute__((noinline)) static void pass_end_at(const char *f, int line) { if (R.in_pass) { passwhy_note(f, line); detour_left(); oq_end(); if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd); R.in_pass = 0; tile_pass_end(); R.pass_has_depth = 0; if (g_dump_on) dump_pass_end(); if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); } } }
 #define pass_end() pass_end_at(__FILE__, __LINE__)
 static LONG64 g_tm[12];                          /* ticks: 0 wait for a submission, 1 copy-back, 2 dispatch, 3 batch replay, 4 present, 5 pipelines, 6 modules, 7 copy-back wait at batch start, 8 draw preparation */
 static LONG64 tk(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
@@ -1357,8 +1390,28 @@ static void image_barrier(VkImage img, VkFlags aspect, VkImageLayout from, VkIma
     b.srcAccessMask = layout_access(from); b.dstAccessMask = layout_access(to); b.oldLayout = from; b.newLayout = to;
     vkCmdPipelineBarrier(R.cmd, layout_stage(from, 0), layout_stage(to, 1), 0, 0, NULL, 0, NULL, 1, &b);
 }
+static LONG64 g_relabel, g_relabel_big;
 static void vt_layout(VTex *vt, VkImageLayout to) {
     if (vt->layout == to) return;
+#ifdef WT_IOS
+    {   /* [witchtime] iOS: a texture to be sampled in the open pass that is not one of its attachments: MoltenVK keeps no image
+         * layouts (Metal has none) and Metal orders an encoder's reads after the earlier encoders' writes of a tracked texture,
+         * so the pass is not ended for the barrier (on the tile GPU each end stores the scene and the next begin loads it):
+         * the layout is only relabelled. WT_VK_RELABEL=0: the barrier, as before. */
+        static int on = -1;
+        if (on < 0) { const char *e = getenv("WT_VK_RELABEL"); on = e ? atoi(e) != 0 : 1; }
+        if (on && R.in_pass && !D.use_rp && !R.pass_stores && (to == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL || to == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) &&
+            vt->layout != VK_IMAGE_LAYOUT_UNDEFINED && vt->layout != VK_IMAGE_LAYOUT_PREINITIALIZED) {
+            int att = R.depth.tex && R.depth.tex->vk == vt;
+            for (int i = 0; i < R.ncol && !att; i++) att = R.col[i].tex && R.col[i].tex->vk == vt;
+            if (!att) {
+                g_relabel++; if (R.pass_w >= 1600 && R.pass_has_depth) g_relabel_big++;
+                vt->layout = to; vt->touch_gen++;
+                return;
+            }
+        }
+    }
+#endif
     pass_end();
     cmd_begin();
     image_barrier(vt->img, vt->aspect, vt->layout, to);
@@ -2750,6 +2803,7 @@ static int pass_begin(void) {
         vkCmdBeginRenderPass(R.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     } else vkCmdBeginRendering(R.cmd, &ri);
     R.in_pass = 1; R.pass_w = w; R.pass_h = h; R.pass_has_depth = has_depth;
+    detour_note(w, h, has_depth);                  /* [witchtime] iOS: where the scene pass goes when it is left (WT_VK_PASSWHY) */
     R.pass_dw = g_dsh_ok && (g_dsh.dwe || (g_dsh.ste && (g_dsh.swm[0] || g_dsh.swm[1])));      /* the state carried into the pass */
     if (g_dump_on) dump_pass_begin(w, h);
     oq_begin();                                           /* [Recomps#1] SAMPLES_PASSED counter running */
@@ -8171,7 +8225,7 @@ static void gputimes_dump(void) {
 }
 static void frstat_report(void);
 #ifdef WT_IOS
-void nvn_vk_ios_report(void) { frstat_report(); printf("nvn_vk: G-buffer passes begun without loading their colours: %lld (WT_VK_GBUF_FRESH=0: off)\n", (long long)g_gbuf_fresh); printf("nvn_vk: clears made the load action of their pass: %lld of %lld that started a pass (WT_VK_CLEARLOAD=0: off)\n", (long long)g_pcl_n, (long long)g_pcl_tries); printf("nvn_vk: the same targets set again, the pass kept: %lld (WT_VK_SAMETARGETS=0: off)\n", (long long)g_same_targets); printf("nvn_vk: depth sampled in its own pass without ending it: %lld (WT_VK_DEPTHREAD=0: off)\n", (long long)g_dr_kept); printf("nvn_vk_tile: attachments not loaded %lld, not stored %lld, stored again after a missed discard %lld (WT_VK_TILE=0: off)\n", (long long)g_tile_loads, (long long)g_tile_stores, (long long)g_tile_bad); passwhy_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
+void nvn_vk_ios_report(void) { frstat_report(); detour_report(); printf("nvn_vk: textures sampled in an open pass, relabelled without ending it: %lld (%lld in the scene pass; WT_VK_RELABEL=0: off)\n", (long long)g_relabel, (long long)g_relabel_big); printf("nvn_vk: G-buffer passes begun without loading their colours: %lld (WT_VK_GBUF_FRESH=0: off)\n", (long long)g_gbuf_fresh); printf("nvn_vk: clears made the load action of their pass: %lld of %lld that started a pass (WT_VK_CLEARLOAD=0: off)\n", (long long)g_pcl_n, (long long)g_pcl_tries); printf("nvn_vk: the same targets set again, the pass kept: %lld (WT_VK_SAMETARGETS=0: off)\n", (long long)g_same_targets); printf("nvn_vk: depth sampled in its own pass without ending it: %lld (WT_VK_DEPTHREAD=0: off)\n", (long long)g_dr_kept); printf("nvn_vk_tile: attachments not loaded %lld, not stored %lld, stored again after a missed discard %lld (WT_VK_TILE=0: off)\n", (long long)g_tile_loads, (long long)g_tile_stores, (long long)g_tile_bad); passwhy_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
 #endif
 static void frstat_report(void) {
     gputimes_dump(); passwhy_report();
