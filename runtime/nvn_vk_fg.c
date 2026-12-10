@@ -433,7 +433,7 @@ static const char k_fg_fit[] =
     "  for (int i = 0; i < 8; i++) {\n    float p = lum(textureLod(sampler2D(prev, lin), clamp(uv + w[i], vec2(0.0), vec2(1.0)), 0.0).rgb);\n"
     "    atomicAdd(b.e[o + uint(i)], uint(abs(c - p) * 1024.0));\n  }\n"
     "  atomicAdd(b.e[o + 8u], uint(length(m * vec2(pc.k.yz)) * 16.0));\n  atomicAdd(b.e[o + 9u], 1u);\n}\n";
-static struct { int ok; FImg prev; LONG64 prev_frame; VkPipeline pipe; VkPipelineLayout pl; VkDescriptorSetLayout dl; VkBuffer buf; VMem mem; LONG64 slot_frame[4]; double sum[8]; int n, total; } FP;
+static struct { int ok; FImg prev; LONG64 prev_frame; VkPipeline pipe; VkPipelineLayout pl; VkDescriptorSetLayout dl; VkBuffer buf; VMem mem; LONG64 slot_frame[4]; double sum[8]; int n, total; double good; LONG64 warped, kept; } FP;
 static void fgfit_read(void) {
     uint32_t *e = FP.mem.map;
     if (!e) return;
@@ -441,23 +441,25 @@ static void fgfit_read(void) {
         if (!FP.slot_frame[s] || FP.slot_frame[s] > F.frame - 3) continue;
         uint32_t *q = e + s * 16;
         if (q[9] > 1000 && (double)q[8] / 16.0 / (double)q[9] > 2.0 && q[0] > 0) {      /* the camera moved: more than 2 pixels on average */
+            FP.good = FP.good * 0.85 + ((double)q[1] < 0.85 * (double)q[0] ? 0.15 : 0.0);      /* the vectors beat "not moved" lately: the pictures are moved by them (fga_run) */
             for (int i = 0; i < 8; i++) FP.sum[i] += (double)q[i] / (double)q[0];
-            if (++FP.n == 120) {
+            if (++FP.n == 120 && FP.total < 10) {
                 static const char *const nm[8] = {"none", "m", "-m", "(mx,-my)", "(-mx,my)", "2m", "m/2", "-2m"};
                 int best = 0;
                 for (int i = 1; i < 8; i++) if (FP.sum[i] < FP.sum[best]) best = i;
                 printf("nvn_vk_fgfit: 120 moving frames, error against \"none\" = 1: m %.2f, -m %.2f, (mx,-my) %.2f, (-mx,my) %.2f, 2m %.2f, m/2 %.2f, -2m %.2f: best %s\n",
                        FP.sum[1] / 120, FP.sum[2] / 120, FP.sum[3] / 120, FP.sum[4] / 120, FP.sum[5] / 120, FP.sum[6] / 120, FP.sum[7] / 120, nm[best]);
                 memset(FP.sum, 0, sizeof FP.sum); FP.n = 0; FP.total++;
-            }
+            } else if (FP.n >= 120) { memset(FP.sum, 0, sizeof FP.sum); FP.n = 0; }
         }
         memset(q, 0, 16 * 4); FP.slot_frame[s] = 0;
     }
 }
 static void fgfit_run(VTex *mv) {
-    if (FP.ok < 0 || FP.total >= 10) return;
+    if (FP.ok < 0) return;
     VTex *h = G.hud.vt;
     if (!FP.ok) {
+        FP.good = 1.0;
         VkDescriptorSetLayoutBinding lb[5] = {
             {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
             {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {3, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
@@ -538,7 +540,10 @@ static int fga_run(VTex *vt, VTex *out, int reset) {
         w[i].descriptorType = i == 3 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : i == 4 ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     }
     int wm = gfx_options()->fg_warp;      /* the menu's test (9fe04d93: doubled while the camera turned) */
-    float k[4] = {(float)out->w, (float)out->h, reset || wm == 2 ? 0.0f : wm == 1 ? 0.5f : -0.5f, 3.0f / 255.0f};      /* half a frame back: a point at q of the made picture is at q - mv/2 in frame N (mv: N to N-1); a reset (a cut): unmoved */
+    int move = wm == 0 && !reset && !(FP.ok > 0 && FP.good < 0.5);      /* [witchtime] default: moved only while the vectors fit (fgfit_read); else the frame as it is */
+    if (wm == 0 && !reset) { if (move) FP.warped++; else FP.kept++; }
+    if ((FP.warped + FP.kept) % 3600 == 0 && FP.warped + FP.kept) printf("nvn_vk_fgfit: of the last pictures %lld moved by the vectors, %lld not (they did not fit)\n", (long long)FP.warped, (long long)FP.kept);
+    float k[4] = {(float)out->w, (float)out->h, reset || wm == 2 || (wm == 0 && !move) ? 0.0f : wm == 1 ? 0.5f : -0.5f, 3.0f / 255.0f};      /* half a frame back: a point at q of the made picture is at q - mv/2 in frame N (mv: N to N-1); a reset (a cut): unmoved */
     vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GO.pipe);
     vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GO.pl, 0, 5, w);
     vkCmdPushConstants(R.cmd, GO.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof k, k);

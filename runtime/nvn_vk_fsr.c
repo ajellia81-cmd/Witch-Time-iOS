@@ -899,7 +899,7 @@ static void fsr_draw(VStage *fs) {
             if (u->addr && u->size >= 64 * 4) {
                 const float *q = (const float *)P(u->addr);
                 int jit = q[22] != 0.0f;      /* a perspective camera (projection row 3 = 0, 0, -1, 0); a jittered one wins over another in the frame */
-                if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f && (F.cam_frame != F.frame || jit || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jit; }
+                if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f && (F.cam_frame != F.frame || (!fsr_simple(g_rs_mode) && (jit || !F.cam_jit)))) { memcpy(F.c3, q, sizeof F.c3);      /* [witchtime] iOS (b2b16145): with no jitter (a scaleNN mode) the frame's first camera, the scene's: the last one was often another (the camera vectors then fit worse than none in fights) */ F.cam_frame = F.frame; F.cam_jit = jit; }
             }
             return;
         }
