@@ -473,7 +473,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "film_grain")) o->no_film_grain = !_stricmp(val, "off");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "dynamic_resolution")) o->no_dynres = !_stricmp(val, "off");      /* [witchtime] iOS */
-        else if (!_stricmp(key, "frame_generation_warp")) o->fg_warp = !_stricmp(val, "forward") ? 1 : !_stricmp(val, "none") ? 2 : 0;      /* [witchtime] iOS test */
+        else if (!_stricmp(key, "frame_generation_warp")) o->fg_warp = 0;      /* [witchtime] iOS: the test row is gone; a value left in the file is not kept */
         else if (!_stricmp(key, "deband")) o->no_deband = !_stricmp(val, "off");      /* [witchtime] from Moon River #75 */
         else if (!_stricmp(key, "upscaler")) o->upscaler = upscaler_of(val);      /* [witchtime] issue 118 */
         else if (!_stricmp(key, "sharpness")) { float v = (float)atof(val) / 100.0f; o->sharpness = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }      /* [witchtime] issue 119 */
