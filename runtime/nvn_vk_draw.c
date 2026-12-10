@@ -7492,6 +7492,7 @@ static void dynres_tick(void) {
     if (++fr < 30) return;
     double ms = (g_ts_ns - ns0) / 1e6 / (double)fr;
     ns0 = g_ts_ns; fr = 0;
+    if (ms > 40.0) { hot = cool = 0; return; }     /* [witchtime] a load or a stall (83d17208: 50 ms "a frame" after the menu closed), not the scene's cost */
     int to = -1;
     if (ms > 15.5) { cool = 0; if ((++hot >= 2 || ms > 17.5) && cur < 4) to = cur + 1; }
     else {
