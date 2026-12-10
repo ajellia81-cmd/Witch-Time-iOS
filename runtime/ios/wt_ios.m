@@ -45,6 +45,7 @@
 #include <pthread.h>
 #import <AVFoundation/AVFoundation.h>
 #import <GameController/GameController.h>
+#include "../gfx_options.h"
 #include <malloc/malloc.h>
 #include <fts.h>
 
@@ -257,12 +258,14 @@ static void mem_watch_start(void) {
 }
 
 /* ---------------------------------------------------------------- the display's rate: 120 Hz above frame_rate 60, else 60 */
+static void rate_follow(void);
 @interface WTRate : NSObject
 @end
 @implementation WTRate
-- (void)tick:(CADisplayLink *)l { (void)l; }
+- (void)tick:(CADisplayLink *)l { (void)l; rate_follow(); }
 @end
 static CADisplayLink *g_rate_link;
+static int g_rate_hz;
 static int frame_rate_setting(void) {                     /* graphics.ini as the runtime read it at the start (frame_rate applies at the next start) */
     char p[1200], line[512];
     int fr = 60, fg = 0;                                   /* iOS's defaults (gfx_options.c): 60 and frame generation (120 on the screen) */
@@ -278,6 +281,22 @@ static int frame_rate_setting(void) {                     /* graphics.ini as the
     if (fg && fr <= 60) return 120;                        /* the made pictures between the game's: the display at 120 */
     return fr < 30 ? 30 : fr;
 }
+static void rate_set(int hz) {
+    if (!g_rate_link || hz == g_rate_hz) return;
+    g_rate_hz = hz;
+    if (@available(iOS 15.0, *)) g_rate_link.preferredFrameRateRange = CAFrameRateRangeMake(hz, hz, hz);
+    else g_rate_link.preferredFramesPerSecond = hz;
+    printf("ios: the display is asked for %d Hz (it can do %ld Hz)\n", hz, (long)UIScreen.mainScreen.maximumFramesPerSecond);
+}
+/* [witchtime] frame generation turned on or off in the recomp menu (e7218c48: on at 60 Hz, the made pictures and the real ones
+ * took a display refresh each: the picture showed twice over): the display follows it, checked twice a second */
+static void rate_follow(void) {
+    static int n;
+    if (++n % 30) return;
+    const GfxOptions *o = gfx_options();
+    if (!o) return;
+    rate_set(o->frame_gen && o->frame_rate <= 60 ? 120 : o->frame_rate > 60 ? 120 : 60);
+}
 static void ask_rate(void) {
     static WTRate *target;
     int hz = frame_rate_setting() > 60 ? 120 : 60;
@@ -286,9 +305,7 @@ static void ask_rate(void) {
         g_rate_link = [CADisplayLink displayLinkWithTarget:target selector:@selector(tick:)];
         [g_rate_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
-    if (@available(iOS 15.0, *)) g_rate_link.preferredFrameRateRange = CAFrameRateRangeMake(hz, hz, hz);
-    else g_rate_link.preferredFramesPerSecond = hz;
-    printf("ios: the display is asked for %d Hz (it can do %ld Hz)\n", hz, (long)UIScreen.mainScreen.maximumFramesPerSecond);
+    rate_set(hz);
 }
 
 /* ---------------------------------------------------------------- the touch controls
