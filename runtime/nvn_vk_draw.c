@@ -1848,7 +1848,7 @@ static float g_rs_shape = -1.0f;                   /* the shape (rs_aspect) the 
 static void rs_apply(void) {
     float was = rs_scale(), was_r = rs_render_scale(), shape = rs_aspect();
     int n = 0, was_on = RS_ON, only_shape;
-    LONG64 t0 = tk();
+    LONG64 t0 = tk(), t_make = 0, t_blit = 0, t_wait, t1;      /* [witchtime] where a step's time goes */
     LARGE_INTEGER fq;
     g_rs = -1;
     only_shape = rs_scale() == was && rs_render_scale() == was_r;
@@ -1862,7 +1862,9 @@ static void rs_apply(void) {
         if (!t || t->dead || t->vk != vt || !nvn_front_fmt(t->b.format, &f) || !(vt->rs || rs_wants(t, vt, t->b.width, t->b.height, f.kind))) continue;
         if (only_shape && vt->rs) { int w, h; rs_size(t->b.width, t->b.height, vt->post, &w, &h); if (w == vt->w && h == vt->h) continue; }
         t->vk = NULL;
+        t1 = tk();
         VTex *nv = vt_get2(t, 0);
+        t_make += tk() - t1; t1 = tk();
         if (vt->samples == 1 && fmt_supported(vt->fmt, VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT)) {      /* else it stays cleared until the game draws it */
             vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(nv, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             for (int l = 0; l < vt->levels && l < nv->levels; l++) {
@@ -1874,13 +1876,20 @@ static void rs_apply(void) {
                 vkCmdBlitImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, nv->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, rs_filter(vt));
             }
         }
+        t_blit += tk() - t1;
         vt_garbage(vt);
         n++;
     }
-    cmd_wait_all();
-    garbage_collect();
+    t1 = tk();
+#ifdef WT_IOS
+    if (!(getenv("WT_RS_WAIT") && atoi(getenv("WT_RS_WAIT")))) {}      /* [witchtime] iOS: no wait for the GPU (a frame or two in flight); the old images go with the usual garbage (by serial) */
+    else
+#endif
+    { cmd_wait_all(); garbage_collect(); }
+    t_wait = tk() - t1;
     QueryPerformanceFrequency(&fq);
-    printf("nvn_vk_scale: internal resolution scale %.3f -> %.3f (the scene's %.3f -> %.3f), screen shape %.4f, while the game runs: %d images made again in %.1f ms\n", (double)was, (double)rs_scale(), (double)was_r, (double)rs_render_scale(), (double)shape, n, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+    printf("nvn_vk_scale: internal resolution scale %.3f -> %.3f (the scene's %.3f -> %.3f), screen shape %.4f, while the game runs: %d images made again in %.1f ms (making %.1f, copying %.1f, waiting %.1f)\n", (double)was, (double)rs_scale(), (double)was_r, (double)rs_render_scale(), (double)shape, n, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart,
+           (double)t_make * 1000.0 / (double)fq.QuadPart, (double)t_blit * 1000.0 / (double)fq.QuadPart, (double)t_wait * 1000.0 / (double)fq.QuadPart);
 }
 /* Session 8, render thread, after every present. A texture used to get its image, and its texels read out of the game's
  * memory (hash, de-swizzle, copy into the stream ring), at the first draw that sampled it: the first frame of a fight paid
@@ -2510,7 +2519,7 @@ static int g_vk_test;                              /* session 13, TEST ONLY: WT_
  * OP_CLEARCOLOR / OP_CLEARDS set this before pass_begin; pass_begin takes it when the rectangle covers the pass.
  * WT_VK_CLEARLOAD=0: off. */
 static struct { int on, kind, att, sc, sx, sy, sw, sh, done; VkClearValue v; VkImageAspectFlags asp; } g_pcl;
-static LONG64 g_pcl_n, g_pcl_tries;
+static LONG64 g_pcl_n, g_pcl_tries, g_gbuf_fresh;
 static LONG64 g_same_targets;
 static LONG64 g_dr_kept;                          /* [witchtime] iOS: depth sampled in its pass without ending it (resolve_sampler) */
 static int depth_read_keep(void) { static int v = -1; if (v < 0) { const char *e = getenv("WT_VK_DEPTHREAD");
@@ -2693,6 +2702,19 @@ static int pass_begin(void) {
         }
     }
     g_pcl.on = 0;
+#ifdef WT_IOS
+    if (!D.use_rp) {   /* [witchtime] iOS (as SMO-iOS dadb3dc): a G-buffer pass (4 or more colour targets, its depth cleared as it begins)
+                        * need not read its old colours into the tiles: every pixel it does not draw keeps the far depth, which the passes
+                        * after it treat as empty. WT_VK_GBUF_FRESH=0 loads them again. */
+        static int on = -1;
+        if (on < 0) { const char *e = getenv("WT_VK_GBUF_FRESH"); on = e ? atoi(e) != 0 : 1; }
+        if (on && R.ncol >= 4 && ri.pDepthAttachment && da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
+            int all = 1;
+            for (int i = 0; i < R.ncol; i++) if (!ca[i].imageView || ca[i].loadOp != VK_ATTACHMENT_LOAD_OP_LOAD) all = 0;
+            if (all) { for (int i = 0; i < R.ncol; i++) ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; if (g_gbuf_fresh++ == 0) printf("nvn_vk: G-buffer pass begins without loading its %d colour targets (its depth cleared; WT_VK_GBUF_FRESH=0 loads them)\n", R.ncol); }
+        }
+    }
+#endif
     if (tile_on() && !D.use_rp) {                  /* [witchtime] the game's discards on the tile memory (above) */
         Tex *att[9] = {0};
         for (int i = 0; i < R.ncol && i < 8; i++) if (ca[i].imageView) att[i] = R.col[i].tex;
@@ -7821,7 +7843,9 @@ swap: ;
         printf("nvn_vk: totals at frame %lld: %lld images made (%lld live, %lld views), %lld uploads (%lld MB), %lld shader modules, %lld pipelines, %lld descriptor sets, %lld command buffers, %lld ring wraps (%lld waits for the GPU, %.1f ms), %lld feedback passes, %lld MB device memory (%lld MB of it in system memory)\n",
                (long long)frame, (long long)R.images, (long long)R.images_live, (long long)R.views, (long long)R.uploads, (long long)(R.upload_bytes >> 20), (long long)R.modules, (long long)R.pipelines, (long long)R.sets,
                (long long)R.flushes, (long long)R.ring_wraps, (long long)R.ring_waits, (double)R.ring_wait_ticks * 1000.0 / (double)fq.QuadPart, (long long)R.feedback, (long long)(g_mem_total >> 20), (long long)(g_mem_sys >> 20));
-        printf("nvn_vk: shader modules hold %lld MB of SPIR-V (MoltenVK keeps a copy, and its Metal translations, per module)\n", (long long)(g_mod_bytes >> 20));
+        if (lz_active()) printf("nvn_vk: lazy shader modules: %lld named, the cache holds %lld MB in real modules (%lld hits, %lld loads, %lld outside the cache, %lld failed)\n",
+                                (long long)g_lz_made, (long long)(g_lz_bytes >> 20), (long long)g_lz_hit, (long long)g_lz_miss, (long long)g_lz_temp, (long long)g_lz_fail);
+        else printf("nvn_vk: shader modules hold %lld MB of SPIR-V (MoltenVK keeps a copy, and its Metal translations, per module)\n", (long long)(g_mod_bytes >> 20));
     }
     if (frame % 600 == 0) vmem_report((long long)frame);
     if (frame % 600 == 0 && R.dispatches) {
@@ -8013,6 +8037,7 @@ static void vkd_init(void) {
 #define X(n) n = (PFN_##n)vkGetDeviceProcAddr(V.device, #n); if (!n) vkd_fail("the device has no " #n);
     VKD(X)
 #undef X
+    lz_install();                                  /* [witchtime] iOS: lazy shader modules (nvn_vk_m4.c) */
     InitializeCriticalSection(&g_rp_lock); g_rp_lock_init = 1;
     vkCmdSetVertexInputEXT = (PFN_vkCmdSetVertexInputEXT)vkGetDeviceProcAddr(V.device, "vkCmdSetVertexInputEXT");
     if (D.f12.drawIndirectCount) {                 /* [witchtime] issues 132, 133: indirect draws whose count compute writes (g_gpucount) */
@@ -8146,7 +8171,7 @@ static void gputimes_dump(void) {
 }
 static void frstat_report(void);
 #ifdef WT_IOS
-void nvn_vk_ios_report(void) { frstat_report(); printf("nvn_vk: clears made the load action of their pass: %lld of %lld that started a pass (WT_VK_CLEARLOAD=0: off)\n", (long long)g_pcl_n, (long long)g_pcl_tries); printf("nvn_vk: the same targets set again, the pass kept: %lld (WT_VK_SAMETARGETS=0: off)\n", (long long)g_same_targets); printf("nvn_vk: depth sampled in its own pass without ending it: %lld (WT_VK_DEPTHREAD=0: off)\n", (long long)g_dr_kept); printf("nvn_vk_tile: attachments not loaded %lld, not stored %lld, stored again after a missed discard %lld (WT_VK_TILE=0: off)\n", (long long)g_tile_loads, (long long)g_tile_stores, (long long)g_tile_bad); passwhy_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
+void nvn_vk_ios_report(void) { frstat_report(); printf("nvn_vk: G-buffer passes begun without loading their colours: %lld (WT_VK_GBUF_FRESH=0: off)\n", (long long)g_gbuf_fresh); printf("nvn_vk: clears made the load action of their pass: %lld of %lld that started a pass (WT_VK_CLEARLOAD=0: off)\n", (long long)g_pcl_n, (long long)g_pcl_tries); printf("nvn_vk: the same targets set again, the pass kept: %lld (WT_VK_SAMETARGETS=0: off)\n", (long long)g_same_targets); printf("nvn_vk: depth sampled in its own pass without ending it: %lld (WT_VK_DEPTHREAD=0: off)\n", (long long)g_dr_kept); printf("nvn_vk_tile: attachments not loaded %lld, not stored %lld, stored again after a missed discard %lld (WT_VK_TILE=0: off)\n", (long long)g_tile_loads, (long long)g_tile_stores, (long long)g_tile_bad); passwhy_report(); fflush(stdout); }      /* [witchtime] wt_ios.m, the app leaving the screen: iOS ends it without an exit, so the run's GPU report is written then */
 #endif
 static void frstat_report(void) {
     gputimes_dump(); passwhy_report();

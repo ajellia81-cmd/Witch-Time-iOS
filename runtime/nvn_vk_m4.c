@@ -231,6 +231,123 @@ static int cpf_count(uint64_t h);
 static void cpf_note(uint64_t h, int cached);
 static _Thread_local int t_cpf_nocache;            /* [witchtime] iOS: cpf_make without the pipeline cache (pipe_build for warm_main) */
 static volatile LONG64 g_mod_bytes;               /* [witchtime] the SPIR-V handed to vkCreateShaderModule (MoltenVK keeps a copy per module) */
+/* [witchtime] iOS: lazy shader modules. MoltenVK keeps the whole SPIR-V (and its Metal translations) of every
+ * VkShaderModule for as long as the module lives; the game's ~10,000 stage variants held about 1 GB that way. On iOS a
+ * stage's module is a tagged handle (pointer | 1) naming its .spv file; the pipeline calls (wrapped at vkd_init) swap in
+ * a real module from a small cache (the most recently used LZ_N, so pipelines made in a row from the same stage share one)
+ * and vkDestroyShaderModule frees the tag. */
+#ifdef WT_IOS
+#define LZ_ON 1
+#else
+#define LZ_ON 0
+#endif
+#define LZ_MAGIC 0x4c415a594d4f4431ull
+#define LZ_N 384
+typedef struct { uint64_t magic, h; } LazyMod;
+static PFN_vkCreateGraphicsPipelines lz_cgp_real; static PFN_vkCreateComputePipelines lz_ccp_real; static PFN_vkDestroyShaderModule lz_dsm_real;
+static struct { uint64_t h; VkShaderModule m; LONG ref; uint32_t use, bytes; } g_lzc[LZ_N];
+static SRWLOCK g_lz_lk = SRWLOCK_INIT;
+static uint32_t g_lz_tick;
+static volatile LONG64 g_lz_made, g_lz_hit, g_lz_miss, g_lz_temp, g_lz_bytes, g_lz_fail;
+static int lz_is(VkShaderModule m) { uintptr_t u = (uintptr_t)m; return LZ_ON && (u & 1) && u > 1 && ((const LazyMod *)(u & ~(uintptr_t)1))->magic == LZ_MAGIC; }
+static VkShaderModule lz_tag(uint64_t h) {
+    LazyMod *l = malloc(sizeof *l);
+    if (!l) return NULL;
+    l->magic = LZ_MAGIC; l->h = h;
+    InterlockedIncrement64(&g_lz_made);
+    return (VkShaderModule)((uintptr_t)l | 1);
+}
+static VkShaderModule lz_load(uint64_t h, uint32_t *bytes) {      /* the real module from the file; no cpf_make here (the pipeline call around it is guarded) */
+    char path[128]; VkShaderModule mod = NULL;
+    snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        char old[160]; snprintf(old, sizeof old, "%s/spv_old/%016llx.spv", vkc_dir(), (unsigned long long)h);
+        if (rename(old, path) == 0) fp = fopen(path, "rb");
+        if (!fp) return NULL;
+    }
+    fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
+    uint32_t *words = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
+    if (words && fread(words, 1, (size_t)n, fp) == (size_t)n && words[0] == 0x07230203) {
+        VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        ci.codeSize = (size_t)n; ci.pCode = words;
+        if (vkCreateShaderModule(V.device, &ci, NULL, &mod) != VK_SUCCESS) mod = NULL;
+        *bytes = (uint32_t)n;
+    }
+    free(words); fclose(fp);
+    return mod;
+}
+static VkShaderModule lz_get(VkShaderModule tag, int *slot) {      /* a real module for the tag; *slot: its cache entry (a reference held), -1 a module of its own */
+    uint64_t h = ((const LazyMod *)((uintptr_t)tag & ~(uintptr_t)1))->h;
+    VkShaderModule m = NULL; uint32_t bytes = 0;
+    *slot = -1;
+    AcquireSRWLockExclusive(&g_lz_lk);
+    for (int i = 0; i < LZ_N; i++) if (g_lzc[i].m && g_lzc[i].h == h) { g_lzc[i].ref++; g_lzc[i].use = ++g_lz_tick; m = g_lzc[i].m; *slot = i; break; }
+    ReleaseSRWLockExclusive(&g_lz_lk);
+    if (m) { InterlockedIncrement64(&g_lz_hit); return m; }
+    if (!(m = lz_load(h, &bytes))) { InterlockedIncrement64(&g_lz_fail); return NULL; }
+    InterlockedIncrement64(&g_lz_miss);
+    AcquireSRWLockExclusive(&g_lz_lk);
+    int v = -1;
+    for (int i = 0; i < LZ_N; i++) {
+        if (!g_lzc[i].m) { v = i; break; }
+        if (!g_lzc[i].ref && (v < 0 || g_lzc[i].use < g_lzc[v].use)) v = i;
+    }
+    if (v >= 0) {
+        if (g_lzc[v].m) { lz_dsm_real(V.device, g_lzc[v].m, NULL); g_lz_bytes -= g_lzc[v].bytes; }
+        g_lzc[v].h = h; g_lzc[v].m = m; g_lzc[v].ref = 1; g_lzc[v].use = ++g_lz_tick; g_lzc[v].bytes = bytes; g_lz_bytes += bytes;
+        *slot = v;
+    } else InterlockedIncrement64(&g_lz_temp);
+    ReleaseSRWLockExclusive(&g_lz_lk);
+    return m;
+}
+static void lz_put(VkShaderModule m, int slot) {
+    if (slot < 0) { lz_dsm_real(V.device, m, NULL); return; }
+    AcquireSRWLockExclusive(&g_lz_lk);
+    g_lzc[slot].ref--;
+    ReleaseSRWLockExclusive(&g_lz_lk);
+}
+static VkResult VKAPI_PTR lz_cgp(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) {
+    VkResult res = VK_SUCCESS;
+    for (uint32_t i = 0; i < n; i++) {
+        VkGraphicsPipelineCreateInfo gi = ci[i];
+        VkPipelineShaderStageCreateInfo st[8]; VkShaderModule rm[8]; int sl[8], nr = 0, bad = 0;
+        if (gi.pStages && gi.stageCount <= 8) {
+            for (uint32_t k = 0; k < gi.stageCount; k++) st[k] = gi.pStages[k];
+            for (uint32_t k = 0; k < gi.stageCount && !bad; k++) {
+                if (!lz_is(st[k].module)) continue;
+                if (!(rm[nr] = lz_get(st[k].module, &sl[nr]))) { bad = 1; break; }
+                st[k].module = rm[nr++];
+            }
+            gi.pStages = st;
+        }
+        VkResult r = bad ? VK_ERROR_INITIALIZATION_FAILED : lz_cgp_real(d, c, 1, &gi, a, out + i);
+        if (bad) out[i] = VK_NULL_HANDLE;
+        for (int k = 0; k < nr; k++) lz_put(rm[k], sl[k]);
+        if (r != VK_SUCCESS && res == VK_SUCCESS) res = r;
+    }
+    return res;
+}
+static VkResult VKAPI_PTR lz_ccp(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) {
+    VkResult res = VK_SUCCESS;
+    for (uint32_t i = 0; i < n; i++) {
+        VkComputePipelineCreateInfo cc = ci[i]; int sl = -2; VkShaderModule rm = NULL; VkResult r;
+        if (lz_is(cc.stage.module) && !(rm = lz_get(cc.stage.module, &sl))) { out[i] = VK_NULL_HANDLE; r = VK_ERROR_INITIALIZATION_FAILED; }
+        else { if (rm) cc.stage.module = rm; r = lz_ccp_real(d, c, 1, &cc, a, out + i); if (rm) lz_put(rm, sl); }
+        if (r != VK_SUCCESS && res == VK_SUCCESS) res = r;
+    }
+    return res;
+}
+static void VKAPI_PTR lz_dsm(VkDevice d, VkShaderModule m, const VkAllocationCallbacks *a) {
+    if (lz_is(m)) { ((LazyMod *)((uintptr_t)m & ~(uintptr_t)1))->magic = 0; free((void *)((uintptr_t)m & ~(uintptr_t)1)); return; }
+    if (m) lz_dsm_real(d, m, a);
+}
+static void lz_install(void) {      /* vkd_init, after the device's entry points */
+    if (!LZ_ON || getenv("WT_VK_LAZYMOD") && atoi(getenv("WT_VK_LAZYMOD")) == 0) return;
+    lz_cgp_real = vkCreateGraphicsPipelines; lz_ccp_real = vkCreateComputePipelines; lz_dsm_real = vkDestroyShaderModule;
+    vkCreateGraphicsPipelines = lz_cgp; vkCreateComputePipelines = lz_ccp; vkDestroyShaderModule = lz_dsm;
+}
+static int lz_active(void) { return LZ_ON && lz_cgp_real != NULL && !g_offline; }
 static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; NULL when the file is not there */
     char path[128];
     VkShaderModule mod = NULL;
@@ -242,6 +359,11 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
         if (!fp) return NULL;
     }
     if (g_offline) { fclose(fp); return (VkShaderModule)(uintptr_t)1; }      /* --prepare-shaders: no device; the file being there is all that is asked */
+    if (lz_active()) {                             /* [witchtime] iOS: a lazy module (lz_tag) */
+        fseek(fp, 0, SEEK_END); long n = ftell(fp); fclose(fp);
+        if (n <= 20 || n % 4 || cpf_count(h)) return NULL;      /* as cpf_make kind 2: a module the driver faulted on stays refused */
+        return lz_tag(h);
+    }
     fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
     uint32_t *words = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
     if (words && fread(words, 1, (size_t)n, fp) == (size_t)n && words[0] == 0x07230203) {
@@ -264,7 +386,9 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     if (!g_glsl_to_spirv(stage, glsl, &words, &count, log, sizeof log)) { printf("nvn_vk: %s: glslang rejected the translated text: %s\n", what, log); fflush(stdout); return NULL; }
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
     FILE *fp = fopen(path, "wb");
-    if (fp) { fwrite(words, 4, count, fp); fclose(fp); }
+    int written = 0;
+    if (fp) { written = fwrite(words, 4, count, fp) == count; written &= fclose(fp) == 0; }
+    if (written && lz_active() && !cpf_count(h)) { g_spirv_free(words); InterlockedIncrement64(&R.modules); return lz_tag(h); }      /* [witchtime] iOS: lazy */
     if (g_offline) { g_spirv_free(words); InterlockedIncrement64(&R.modules); return (VkShaderModule)(uintptr_t)1; }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = count * 4; ci.pCode = words;
@@ -346,7 +470,7 @@ static VStage *vstage_new(uint64_t hb, int s, int code_len, const uint32_t *key,
 }
 /* Any thread, no lock: fills v (in the table, state 1) from its record on disk, else with the translator and glslang. */
 static void module_name(VkShaderModule mod, const SSrc *src) {
-    if (!vkSetDebugUtilsObjectNameEXT || !mod || g_offline) return;
+    if (!vkSetDebugUtilsObjectNameEXT || !mod || g_offline || lz_is(mod)) return;
     char nm[48]; snprintf(nm, sizeof nm, "program #%d stage %d", src->serial, src->stage);
     VkDebugUtilsObjectNameInfoEXT ni = {VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
     ni.objectType = VK_OBJECT_TYPE_SHADER_MODULE; ni.objectHandle = (uint64_t)(uintptr_t)mod; ni.pObjectName = nm;
