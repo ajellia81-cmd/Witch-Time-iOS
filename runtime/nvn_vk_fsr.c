@@ -235,6 +235,7 @@ static struct {
     VkBuffer ubo; VMem ubo_mem; uint32_t ubo_pos, ubo_al, cb_off[4];
     int w, h, uw, uh, blit, out, simple; FImg img[FI_N];      /* out: FI_OUT or FI_SHARP, the finished picture of the last run; simple: the images of a scaleNN mode (fsr_resize) */
            /* w, h: the scene's (render) size; uw, uh: the output's; blit: the output is RGBA16F (no storage for the scene's format) */
+    Tex *tm; LONG64 tm_frame, late_frame, late_runs;      /* [witchtime] iOS late upscale (fsr_late_*): the tonemap's target at the scene's scale, the frame it was drawn, the frame it was enlarged */
     Tex *col; LONG64 up_frame, missed;             /* col: the scene colour of the last run; up_frame: FI_OUT filled from it without FSR (fsr_up_view) */
     FsrConst k; uint32_t res_index; int fresh;    /* fresh: resources just made: clear them, reset */
     double prev_vp[16]; float prev_fwd[3], prev_pos[3]; int have_prev;
@@ -259,11 +260,11 @@ static int dlss_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset)
 static int fsr4_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void fsr4_present(void); static void fsr4_shutdown(void);      /* nvn_vk_fsr4.c */
 static int xess_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void xess_present(void); static void xess_shutdown(void);      /* nvn_vk_xess.c */
 static void fg_scene(VTex *vd, int w, int h, int reset, const double mm[16], double jx, double jy); static void fg_shutdown(void);      /* nvn_vk_fg.c (issue 119) */
-static const char *k_upscaler_name(int m) { return m == 21 ? "scale90" : m == 22 ? "scale80" : m == 23 ? "scale70" : "?"; }
-static int fsr_simple(int mode) { return mode >= 21 && mode <= 23; }      /* [witchtime] iOS: scale90 / scale80 / scale70 (gfx_options.c) */
+static const char *k_upscaler_name(int m) { return m == 21 ? "scale90" : m == 22 ? "scale80" : m == 23 ? "scale70" : m == 24 ? "scale60" : "?"; }
+static int fsr_simple(int mode) { return mode >= 21 && mode <= 24; }      /* 24 (scale60): dynamic resolution's last step only, not a choice of the menu */      /* [witchtime] iOS: scale90 / scale80 / scale70 (gfx_options.c) */
 static float fsr_ratio(int mode) {
     static const float k[6] = {1.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
-    if (fsr_simple(mode)) { static const float q[3] = {1.0f / 0.9f, 1.0f / 0.8f, 1.0f / 0.7f}; return F.ok < 0 ? 1.0f : q[mode - 21]; }
+    if (fsr_simple(mode)) { static const float q[4] = {1.0f / 0.9f, 1.0f / 0.8f, 1.0f / 0.7f, 1.0f / 0.6f}; return F.ok < 0 ? 1.0f : q[mode - 21]; }
     if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [witchtime] issue 190: dlaa .. dlss_ultra_performance (6 .. 10), fsr4 .. fsr4_ultra_performance (11 .. 15) and xess .. xess_ultra_performance (16 .. 20) draw at the scale of the FSR 3.1 mode of the same rank, which runs in their place where they cannot */
     if (mode < 2 || mode > 5 || F.ok < 0) return 1.0f;      /* (FSR failing after this was latched: fsr_run applies the scales again) */
     if (V.device && fsr_unable()) return 1.0f;      /* fsr_setup's checks, once the device is made */
@@ -790,10 +791,71 @@ static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const Vi
     }
     return d->ph[0] ? d->view[fsr_dither_phase_of(F.frame)] : NULL;
 }
+/* [witchtime] iOS, a scaleNN mode: the late upscale. The tonemap (FX_GRAIN, with its grain and grading: 2.2 ms a frame at the
+ * iPhone's 2868x1314) stays at the scene's scale; the first draw into a target at the picture's scale that samples its result
+ * (the window texture's copy) gets it enlarged in one linear step and sharpened (FI_OUT / FI_SHARP) in its place. The scene
+ * itself is not touched (no fsr_run). WT_LATEUP=0: the scene enlarged before the tonemap, as before. Not with frame generation
+ * (it wants fsr_run's vectors). */
+static int fsr_late(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("WT_LATEUP"); on = e ? atoi(e) != 0 : 1; }
+#ifdef WT_IOS
+    return on && fsr_simple(g_rs_mode) && !gfx_options()->frame_gen && !fsr_mvonly() && F.ok >= 0;
+#else
+    return 0;
+#endif
+}
+static int fsr_reads(VStage *fs, Tex *want);
+static void fsr_late_run(Tex *tm) {
+    VTex *vt = tm->vk;
+    int w = vt->w, h = vt->h, uw, uh;
+    rs_size(tm->b.width, tm->b.height, 1, &uw, &uh);
+    if (uw <= w && uh <= h) return;
+    if (!fmt_supported(vt->fmt, VK_FORMAT_FEATURE_BLIT_SRC_BIT) || vt->samples != 1 || vt->levels < 1) return;
+    if (F.ok == 0 && !fsr_setup()) return;
+    if (F.ok < 0) return;
+    pass_end();
+    cmd_begin();
+    if (!F.simple || F.w != w || F.h != h || F.uw != uw || F.uh != uh || !F.img[FI_OUT].vt || (!F.blit && F.img[FI_OUT].vt->fmt != vt->fmt)) { F.simple = 1; F.luw = uw; F.luh = uh; fsr_resize(w, h, uw, uh, vt->fmt); }
+    if (!fmt_supported(F.img[FI_OUT].vt->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT)) return;
+    fsr_barrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);      /* last frame's reads of FI_OUT / FI_SHARP */
+    vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkImageBlit b; memset(&b, 0, sizeof b);
+    b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
+    b.srcOffsets[1].x = w; b.srcOffsets[1].y = h; b.dstOffsets[1].x = uw; b.dstOffsets[1].y = uh; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
+    vkCmdBlitImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, F.img[FI_OUT].vt->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+    F.out = FI_OUT;
+    if (gfx_options()->sharpness > 0.0f) {
+        float u[4] = {exp2f(2.0f * gfx_options()->sharpness - 2.0f), (float)uw, (float)uh, 0.0f};
+        F.cb_off[3] = fsr_ubo(u, sizeof u);
+        fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        fsr_dispatch(P_SHARP, (uint32_t)(uw + 7) / 8, (uint32_t)(uh + 7) / 8);
+        F.out = FI_SHARP;
+        fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    } else fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    F.late_frame = F.frame;
+    R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;
+    if (F.late_runs++ == 0) printf("nvn_vk_fsr: late upscale: the tonemap at %dx%d, its result brought up to %dx%d%s (WT_LATEUP=0: before the tonemap)\n", w, h, uw, uh, F.out == FI_SHARP ? " and sharpened" : "");
+}
+static void fsr_late_draw(VStage *fs) {      /* fsr_draw in a late-upscale run */
+    Tex *c = R.ncol ? R.col[0].tex : NULL;
+    if (!c || c->dead || !c->vk) return;
+    VTex *cv = c->vk;
+    int fx = fs && R.prog[1] ? stage_fx(&R.prog[1]->st[1]) : 0;
+    if (fx == FX_GRAIN && cv->rs && !cv->post && !wintex_is(c)) { F.tm = c; F.tm_frame = F.frame; return; }
+    if (F.tm && F.tm_frame == F.frame && F.late_frame != F.frame && cv->post && c != F.tm && !F.tm->dead && F.tm->vk && ((VTex *)F.tm->vk)->rs && fsr_reads(fs, F.tm)) fsr_late_run(F.tm);
+}
 /* nvn_vk_draw.c resolve_sampler: a tonemap (FX_GRAIN) into a target at the picture's scale (rs_promote) reads FSR's output in place
  * of the scene colour (the 2:1 bloom reads the scene colour at its own size, see fsr_run). In a frame FSR did not run, a linear
  * enlargement of the scene colour (counted: the 1800-run line). NULL: the game's image. */
 static VkImageView fsr_up_view(int s, Tex *t, VTex *vt, const View *view) {
+    if (F.late_frame == F.frame && t == F.tm && s == 1 && F.img[F.out].vt && R.ncol && R.col[0].tex && R.col[0].tex->vk && ((VTex *)R.col[0].tex->vk)->post) {      /* [witchtime] iOS: the late upscale's result */
+        EView e;
+        eview_of(t, vt, view, &e);
+        if (e.format == t->b.format && e.lvl0 == 0 && e.swz[0] == 2 && e.swz[1] == 3 && e.swz[2] == 4 && e.swz[3] == 5) return F.img[F.out].all;
+        return NULL;
+    }
     if (s != 1 || t != F.col || !F.img[FI_OUT].vt || (F.luw == F.w && F.luh == F.h) || !R.prog[1] || stage_fx(&R.prog[1]->st[1]) != FX_GRAIN || !R.ncol || !R.col[0].tex || !fsr_want()) return NULL;
     Tex *c = R.col[0].tex;
     if (!rs_post_has(c) && !(c->vk && ((VTex *)c->vk)->post)) return NULL;      /* (a promoted target has no image until its pass) */
@@ -827,6 +889,7 @@ static int fsr_reads(VStage *fs, Tex *want) {      /* the fragment stage samples
  * reads the finished scene (the first bloom downsample, or the tonemap) */
 static void fsr_draw(VStage *fs) {
     if (!fsr_want()) return;
+    if (fsr_late()) { fsr_late_draw(fs); return; }      /* [witchtime] iOS: the tonemap at the scene's scale (above) */
     Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex;
     if (c && d && !c->dead && !d->dead && c->vk && d->vk && c->b.width == d->b.width && c->b.height == d->b.height && c->b.width >= 640 && !wintex_is(c)) {
         VTex *vc = c->vk, *vd = d->vk;

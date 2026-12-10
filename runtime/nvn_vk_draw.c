@@ -7420,12 +7420,12 @@ static void rtp_tick(void) {}
 int pcmenu_is_open(void);
 static void dynres_tick(void) {
 #ifdef WT_IOS
-    static const int lv[4] = {0, 21, 22, 23};     /* off (100 %), scale90, scale80, scale70 */
-    static const float share[4] = {1.0f, 0.9f, 0.8f, 0.7f};
+    static const int lv[5] = {0, 21, 22, 23, 24};      /* off (100 %), scale90, scale80, scale70, and scale60 (only here: a hot phone's last step) */
+    static const float share[5] = {1.0f, 0.9f, 0.8f, 0.7f, 0.6f};
     static int user = -2, cur = -1, top = -1, hot, cool, quiet;
     static LONG64 fr; static double ns0;
     int want = gfx_options()->upscaler, ui = -1;
-    for (int i = 0; i < 4; i++) if (lv[i] == want) ui = i;
+    for (int i = 0; i < 4; i++) if (lv[i] == want) ui = i;      /* (60 % is not a choice) */
     if (want != user || gfx_options()->no_dynres || ui < 0) {      /* a new choice, off, or not one of ours: the chosen share */
         if (g_dyn_mode >= 0) { g_dyn_mode = -1; cmd_wait_all(); rs_apply(); printf("nvn_vk_dynres: the scene back at the chosen share (%s)\n", gfx_options()->no_dynres ? "dynamic resolution off" : "a new choice"); }
         user = want; top = cur = ui; hot = cool = 0; quiet = 240; ns0 = g_ts_ns;
@@ -7437,7 +7437,7 @@ static void dynres_tick(void) {
     double ms = (g_ts_ns - ns0) / 1e6 / (double)fr;
     ns0 = g_ts_ns; fr = 0;
     int to = -1;
-    if (ms > 15.5) { cool = 0; if (++hot >= 3 && cur < 3) to = cur + 1; }
+    if (ms > 15.5) { cool = 0; if (++hot >= 3 && cur < 4) to = cur + 1; }
     else {
         hot = 0;
         float k = cur > top ? (share[cur - 1] * share[cur - 1]) / (share[cur] * share[cur]) : 99.0f;
