@@ -124,7 +124,12 @@ MMRESULT waveOutWrite(HWAVEOUT h, WAVEHDR *hdr, UINT n) {
     return r;
 }
 MMRESULT waveOutPause(HWAVEOUT h) { return SDL_PauseAudioStreamDevice(((WaveOut *)h)->stream) ? MMSYSERR_NOERROR : MMSYSERR_NODRIVER; }
-MMRESULT waveOutRestart(HWAVEOUT h) { return SDL_ResumeAudioStreamDevice(((WaveOut *)h)->stream) ? MMSYSERR_NOERROR : MMSYSERR_NODRIVER; }
+MMRESULT waveOutRestart(HWAVEOUT h) {
+#ifdef WT_IOS
+    if (g_audio_held) return MMSYSERR_NOERROR;         /* [witchtime] iOS: an output opened or started while the app is away stays paused (336e2f79: sound in the background); plat_audio_hold resumes it */
+#endif
+    return SDL_ResumeAudioStreamDevice(((WaveOut *)h)->stream) ? MMSYSERR_NOERROR : MMSYSERR_NODRIVER;
+}
 MMRESULT waveOutReset(HWAVEOUT h) {                    /* every queued header becomes done, the position goes back to 0 */
     WaveOut *w = (WaveOut *)h;
     SDL_LockMutex(w->lock);

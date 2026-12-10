@@ -259,10 +259,20 @@ static void mem_watch_start(void) {
 
 /* ---------------------------------------------------------------- the display's rate: 120 Hz above frame_rate 60, else 60 */
 static void rate_follow(void);
+/* [witchtime] the rate the screen really runs at: frame generation needs 120 Hz (two pictures a game frame), and iOS may keep an
+ * app at 60 whatever it asks (Low Power Mode, heat, a host app without CADisableMinimumFrameDurationOnPhone). Smoothed over
+ * the display link's last ticks; nvn_vk_fg.c stands aside below 120 instead of showing each picture for a whole 60 Hz refresh */
+static volatile double g_rate_now;
+static void rate_measure(double dt) {
+    if (!(dt > 0.002 && dt < 0.05)) return;
+    double hz = 1.0 / dt, o = g_rate_now;
+    g_rate_now = o > 0 ? o * 0.9 + hz * 0.1 : hz;
+}
+double ios_display_hz(void) { double h = g_rate_now; return h > 0 ? (h > 100 ? 120.0 : h > 75 ? 90.0 : 60.0) : 0.0; }
 @interface WTRate : NSObject
 @end
 @implementation WTRate
-- (void)tick:(CADisplayLink *)l { (void)l; rate_follow(); }
+- (void)tick:(CADisplayLink *)l { rate_measure(l.targetTimestamp - l.timestamp); rate_follow(); }
 @end
 static CADisplayLink *g_rate_link;
 static int g_rate_hz;
@@ -293,6 +303,8 @@ static void rate_set(int hz) {
 static void rate_follow(void) {
     static int n;
     if (++n % 30) return;
+    {   static double said; double h = ios_display_hz();
+        if (h > 0 && h != said) { said = h; printf("ios: the screen runs at %.0f Hz now (asked %d)\n", h, g_rate_hz); } }
     const GfxOptions *o = gfx_options();
     if (!o) return;
     rate_set(o->frame_gen && o->frame_rate <= 60 ? 120 : o->frame_rate > 60 ? 120 : 60);

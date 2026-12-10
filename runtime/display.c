@@ -1430,7 +1430,15 @@ int display_present_defer(void) {
 }
 /* Render thread, after it has stored the kept present: 1 = the tick came meanwhile, present now. (The vsync thread looks
  * at g_defer_target AFTER it has published the tick, this looks at the tick AFTER the target is set: one of the two sees it.) */
-double display_refresh_hz(void) { return g_vb_state == 2 && g_vb_period > 0 ? (double)g_freq.QuadPart / g_vb_period : 0.0; }      /* [witchtime] nvn_vk_fg.c: the display's measured rate, 0 = not known */
+#ifdef WT_IOS
+double ios_display_hz(void);                       /* runtime/ios/wt_ios.m: the rate iOS gives the screen now (CADisplayLink), 0 = not known */
+#endif
+double display_refresh_hz(void) {
+#ifdef WT_IOS
+    if (g_vb_state != 2) return ios_display_hz();  /* [witchtime] iOS: no vblank source here; iOS may hold the screen at 60 Hz whatever was asked */
+#endif
+    return g_vb_state == 2 && g_vb_period > 0 ? (double)g_freq.QuadPart / g_vb_period : 0.0;
+}      /* [witchtime] nvn_vk_fg.c: the display's measured rate, 0 = not known */
 /* nvn_vk_fg.c, render thread, every frame: frame generation's cap on the game's rate (0: none). With a present mode that waits
  * for the display (fifo) every game frame is two presents, so above half the refresh the generator stood aside. The cap is
  * never under 60 (nvn_vk_fg.c gives 0 below a 120 Hz display): 60 exact steps a second (eva142) and the 2-pass cadence stay.
