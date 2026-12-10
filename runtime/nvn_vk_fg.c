@@ -412,12 +412,118 @@ static VkImageView fgo_view(VTex *vt) {            /* the window texture's plain
     eview_of(GO.t, vt, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
     return vt_view(vt, &e, DIM_2D, 0);
 }
+/* [witchtime] iOS: which motion fits (776c886e: only "not moved" was clean). Each frame with frame generation on, frame N without
+ * its HUD is compared at 128x64 points with frame N-1 (kept: FP.prev) fetched at q + c(m) for eight ways c of taking the
+ * vector m: none, m, -m, (mx, -my), (-mx, my), 2m, m/2, -2m. The sums of the brightness differences (atomics in a mapped
+ * buffer, one slot of four per frame, read three frames later) are added up over the frames where the camera moved and
+ * printed as an nvn_vk_fgfit line every 120 of them: the way with the smallest error is how the vectors should be read. */
+static const char k_fg_fit[] =
+    "#version 450\n#extension GL_EXT_samplerless_texture_functions : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform texture2D cur;\nlayout(set = 0, binding = 1) uniform texture2D prev;\n"
+    "layout(set = 0, binding = 2) uniform texture2D mv;\nlayout(set = 0, binding = 3) uniform sampler lin;\n"
+    "layout(set = 0, binding = 4, std430) buffer B { uint e[]; } b;\n"
+    "layout(push_constant) uniform P { uvec4 k; } pc;\n"
+    "float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
+    "void main() {\n  uvec2 g = gl_GlobalInvocationID.xy;\n  if (g.x >= 128u || g.y >= 64u) return;\n"
+    "  vec2 uv = (vec2(g) + 0.5) / vec2(128.0, 64.0);\n  vec2 m = textureLod(sampler2D(mv, lin), uv, 0.0).xy;\n"
+    "  if (!(abs(m.x) < 0.5 && abs(m.y) < 0.5)) return;\n"
+    "  float c = lum(textureLod(sampler2D(cur, lin), uv, 0.0).rgb);\n"
+    "  vec2 w[8] = vec2[8](vec2(0.0), m, -m, vec2(m.x, -m.y), vec2(-m.x, m.y), 2.0 * m, 0.5 * m, -2.0 * m);\n"
+    "  uint o = pc.k.x * 16u;\n"
+    "  for (int i = 0; i < 8; i++) {\n    float p = lum(textureLod(sampler2D(prev, lin), clamp(uv + w[i], vec2(0.0), vec2(1.0)), 0.0).rgb);\n"
+    "    atomicAdd(b.e[o + uint(i)], uint(abs(c - p) * 1024.0));\n  }\n"
+    "  atomicAdd(b.e[o + 8u], uint(length(m * vec2(pc.k.yz)) * 16.0));\n  atomicAdd(b.e[o + 9u], 1u);\n}\n";
+static struct { int ok; FImg prev; LONG64 prev_frame; VkPipeline pipe; VkPipelineLayout pl; VkDescriptorSetLayout dl; VkBuffer buf; VMem mem; LONG64 slot_frame[4]; double sum[8]; int n, total; } FP;
+static void fgfit_read(void) {
+    uint32_t *e = FP.mem.map;
+    if (!e) return;
+    for (int s = 0; s < 4; s++) {
+        if (!FP.slot_frame[s] || FP.slot_frame[s] > F.frame - 3) continue;
+        uint32_t *q = e + s * 16;
+        if (q[9] > 1000 && (double)q[8] / 16.0 / (double)q[9] > 2.0 && q[0] > 0) {      /* the camera moved: more than 2 pixels on average */
+            for (int i = 0; i < 8; i++) FP.sum[i] += (double)q[i] / (double)q[0];
+            if (++FP.n == 120) {
+                static const char *const nm[8] = {"none", "m", "-m", "(mx,-my)", "(-mx,my)", "2m", "m/2", "-2m"};
+                int best = 0;
+                for (int i = 1; i < 8; i++) if (FP.sum[i] < FP.sum[best]) best = i;
+                printf("nvn_vk_fgfit: 120 moving frames, error against \"none\" = 1: m %.2f, -m %.2f, (mx,-my) %.2f, (-mx,my) %.2f, 2m %.2f, m/2 %.2f, -2m %.2f: best %s\n",
+                       FP.sum[1] / 120, FP.sum[2] / 120, FP.sum[3] / 120, FP.sum[4] / 120, FP.sum[5] / 120, FP.sum[6] / 120, FP.sum[7] / 120, nm[best]);
+                memset(FP.sum, 0, sizeof FP.sum); FP.n = 0; FP.total++;
+            }
+        }
+        memset(q, 0, 16 * 4); FP.slot_frame[s] = 0;
+    }
+}
+static void fgfit_run(VTex *mv) {
+    if (FP.ok < 0 || FP.total >= 10) return;
+    VTex *h = G.hud.vt;
+    if (!FP.ok) {
+        VkDescriptorSetLayoutBinding lb[5] = {
+            {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+            {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {3, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+            {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+        VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = 5; li.pBindings = lb;
+        VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+        VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        uint64_t hh;
+        FP.ok = -1;
+        if (vkCreateDescriptorSetLayout(V.device, &li, NULL, &FP.dl) != VK_SUCCESS) return;
+        pli.setLayoutCount = 1; pli.pSetLayouts = &FP.dl; pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pr;
+        if (vkCreatePipelineLayout(V.device, &pli, NULL, &FP.pl) != VK_SUCCESS) return;
+        VkShaderModule mod = module_from_glsl(5, k_fg_fit, "frame generation (the vectors' fit)", &hh);
+        if (!mod) return;
+        VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = mod; ci.stage.pName = "main"; ci.layout = FP.pl;
+        VkResult r = vkCreateComputePipelines(V.device, VK_NULL_HANDLE, 1, &ci, NULL, &FP.pipe);
+        vkDestroyShaderModule(V.device, mod, NULL);
+        if (r != VK_SUCCESS) return;
+        FP.buf = vbuf_new(4 * 16 * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &FP.mem);
+        if (!FP.mem.map) return;
+        memset(FP.mem.map, 0, 4 * 16 * 4);
+        FP.ok = 1;
+        printf("nvn_vk_fgfit: measuring which way the motion vectors fit (with frame generation on, while the camera moves)\n");
+    }
+    fgfit_read();
+    if (!FP.prev.vt || FP.prev.vt->w != h->w || FP.prev.vt->h != h->h || FP.prev.vt->fmt != h->fmt) {
+        if (FP.prev.vt) vt_garbage(FP.prev.vt);
+        memset(&FP.prev, 0, sizeof FP.prev);
+        fsr_img(&FP.prev, h->fmt, h->w, h->h, 1, 0); FP.prev.vt->layout = VK_IMAGE_LAYOUT_GENERAL; FP.prev_frame = 0;
+    }
+    int slot = (int)(F.frame & 3);
+    if (FP.prev_frame == F.frame - 1 && !FP.slot_frame[slot]) {
+        vt_layout(h, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(FP.prev.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(mv, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        VkDescriptorImageInfo ii[4]; VkDescriptorBufferInfo bi = {FP.buf, 0, VK_WHOLE_SIZE}; VkWriteDescriptorSet w[5];
+        memset(ii, 0, sizeof ii); memset(w, 0, sizeof w);
+        ii[0].imageView = G.hud.all; ii[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ii[1].imageView = FP.prev.all; ii[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ii[2].imageView = F.img[FI_MV].all; ii[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ii[3].sampler = GO.lin;
+        for (int i = 0; i < 5; i++) {
+            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstBinding = (uint32_t)i; w[i].descriptorCount = 1;
+            if (i == 4) { w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi; }
+            else { w[i].descriptorType = i == 3 ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; w[i].pImageInfo = &ii[i]; }
+        }
+        uint32_t k[4] = {(uint32_t)slot, (uint32_t)h->w, (uint32_t)h->h, 0};
+        vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, FP.pipe);
+        vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, FP.pl, 0, 5, w);
+        vkCmdPushConstants(R.cmd, FP.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof k, k);
+        vkCmdDispatch(R.cmd, 16, 8, 1);
+        fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        FP.slot_frame[slot] = F.frame;
+        R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;
+    }
+    fg_copy(h, FP.prev.vt);                         /* this frame's, for the next */
+    FP.prev_frame = F.frame;
+    cmd_begin();
+}
 static int fga_run(VTex *vt, VTex *out, int reset) {
     VTex *mv = F.img[FI_MV].vt;
     if (!mv || !G.hud.vt || !GO.t || !(out->storage & 1)) { fg_say(10, "the picture or the motion vectors are not there (or no storage use for the picture)"); return 0; }
     if (!fgo_setup(out->fmt)) return 0;
     pass_end();
     cmd_begin();
+    if (!reset) fgfit_run(mv); else FP.prev_frame = 0;      /* [witchtime] iOS: which way the vectors fit (above) */
     vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vt_layout(mv, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(out, VK_IMAGE_LAYOUT_GENERAL);
     VkDescriptorImageInfo ii[5]; VkWriteDescriptorSet w[5];

@@ -1324,6 +1324,9 @@ static void draw_perf(int W, int H) {
     alloc_panel(w, h);
     if (!g_px) return;
     g_rect[0] = W - w - pad; g_rect[1] = pad; g_rect[2] = w; g_rect[3] = h;
+#ifdef WT_IOS
+    g_rect[0] = W - w - (int)(0.065f * (float)W); g_rect[1] = (int)(0.045f * (float)H);      /* [witchtime] iOS: clear of the screen's rounded corner (776c886e) */
+#endif
     rect(0, 0, w, h, C_BAND, 1.0f);
     text(&g_f_head, (float)pad, (int)(h * 0.72f), g_perf, px, C_LILAC, 0);
 }
