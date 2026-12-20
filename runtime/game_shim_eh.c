@@ -926,7 +926,14 @@ void h_frame_clock(Ctx *c) {
     /* s0 is 4.0 in the game's mode 2; at frame_rate <= 30 (or eva142 below 60) keep the console's 2-pass 30 Hz mode */
     static int two, slow_run, told;                /* the machine is below 30 fps: two logic steps a frame (#421, scene_step.h); never changed between the two kinds of a pair */
     float last_ms; memcpy(&last_ms, (void *)(uintptr_t)(obj + 0xf0), 4);      /* the frame before the last one's length: the call below stores the last one's */
-    if (!(fixed && c->v[0].f[0] == 1.0f)) two = slow_run = 0;      /* only a scene's own frames count: a loading screen's are 66 ms on any machine */
+    /* only a cutscene's own frames count. On iOS the title, menus and loading run at the console's 30 fps on purpose (h_fps_mode_set),
+     * so their 33 ms frames are not slow: counting them put the title in two passes a frame and it stayed black (log a917003d) */
+#ifdef WT_IOS
+    int cut60 = any_scene();
+#else
+    int cut60 = 1;
+#endif
+    if (!(fixed && c->v[0].f[0] == 1.0f && cut60)) two = slow_run = 0;      /* a loading screen's frames are 66 ms on any machine */
     else if (!g_half && last_ms > 0.0f) {
         int was = two;
         if (scene_two_steps(&two, &slow_run, last_ms / (1000.0f / 30.0f)) != was && told++ < 20) { printf("fixed-step clock: %s (frame %.1f ms)\n", two ? "below 30 fps, two logic steps a frame" : "one logic step a frame again", last_ms); fflush(stdout); }
