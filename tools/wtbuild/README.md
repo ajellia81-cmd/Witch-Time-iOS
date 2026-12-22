@@ -107,8 +107,8 @@ IPSwitch text patches (`.pchtxt`) and IPS / IPS32 patches (`.ips`), the formats 
   mods folder, or a file lying directly in it), a file (its path below the mods folder, with `/`), or one block of a
   `.pchtxt` (`<file> :: <block title>`, or `<file> :: #<n>` for an untitled or repeated title; `on` also applies a
   block written under `@disabled`). Keys are compared without case. Anything not listed keeps its default: mods and
-  files on, blocks as their `@enabled` / `@disabled` line says. A mod or file switched off is not read at all, so one
-  for another version of the game does not stop the build. Renaming a file (e.g. to `.pchtxt.off`) also leaves it out.
+  files on, blocks as their `@enabled` / `@disabled` line says. A mod or file switched off that cannot be read, or is
+  for another version of the game, is left out and does not stop the build. Renaming a file (e.g. to `.pchtxt.off`) also leaves it out.
 - **Offsets**, as the emulators apply them: the patched buffer is the 0x100-byte NSO header followed by the program
   image (text, rodata, data at their memory offsets). So a `.pchtxt` offset X means image offset X + offset_shift -
   0x100 (mods written with `@flag offset_shift 0x100` give image offsets directly), and an `.ips` offset means offset -
@@ -116,6 +116,21 @@ IPSwitch text patches (`.pchtxt`) and IPS / IPS32 patches (`.ips`), the formats 
   image offset (found through the ELF's PT_LOAD headers).
 - **Build ID**: every file must name the build ID of your main (`@nsobid-<id>` / `<id>.ips`); a file for another build
   or module is refused.
+- **Switched without a rebuild** (#253): a block whose every byte is in main's code (no cave), whose file and title are
+  ASCII, with no `br` among its words or the words it replaces, and that shares no word with a block patched in (nor
+  writes other bytes of a word than another switch does), is compiled in on or off: the lift writes each word it
+  patches as `if (game_mod_on[k]) { the mod's } else { the game's }`, and the runtime sets `game_mod_on` from
+  `mods.ini` before the game's first instruction (`runtime/nnfs.c` `mod_switches_init`, `runtime/mods_ini.h` with the
+  same keys and rules; its log line is `code mod switches:`; `WT_MODS=none` turns them all off). The in-game PC
+  Settings panel (F1, or Start + Select) has a Mods page: one row a mod, switched at once while the game is held, and
+  written to `mods.ini`. While any switch is on, or any block is patched in, no achievement is given and the
+  session counts as Casual (`docs/ACHIEVEMENTS.md`). `main.switches` also counts the patched-in blocks (`p <n>`). The mods step lists
+  them in `targets/exefs/main.switches` (the lift reads it, the link step copies it to `build/main.switches`) and keeps
+  them out of `main.elf`; its fingerprint leaves out which are on, so switching one reruns nothing. A mod is built in
+  once, when it is added or changed. Other blocks (data, caves, `br`) are patched into `main.elf` when on, as before,
+  and switching them rebuilds. `mods-tree` ends a mod's line with `switch` when its code is all switches of the linked
+  game (`build/main.switches`) and the mod files still give those switches: the launcher's Mods window then asks for
+  no rebuild. The Android export (`wtbuild android`, main runs in place) patches in the switches on at export time.
 
 ### Data mods
 
@@ -220,7 +235,7 @@ its own (`runtime/posix/GL/gl_android.h`, `gl_android.c`: the NDK has no desktop
 ## Regression tests
 
 `cargo test --release --manifest-path tools/wtbuild/Cargo.toml` needs no dump; CI runs it on Linux
-(`.github/workflows/wtbuild.yml`) and on Windows (`release.yml`). The tests that pin output compare it with the golden
+(`.github/workflows/wtbuild.yml`, `release.yml`) and on macOS (`release.yml`). The tests that pin output compare it with the golden
 files in `testdata/golden`, made from stand-in programs with no game or sdk code. When the Python was removed
 (2026-11-02), each golden was shown to be equal to what the Python wrote for the same input; before that, the
 `compare_*.py` scripts had checked the port against it (5 x 1M lifter words, 900 mod folders, 50 text archives and the
@@ -250,7 +265,7 @@ and check the smaller commands one by one.
   them (the exact commands are in `src/fake.rs`'s module comment). Regenerating them needs clang and ld.lld with the
   AArch64 target; another clang makes other code, so re-bless the goldens in the same commit. The root
   `.gitattributes` keeps `testdata` byte for byte (`-text`) in Windows checkouts.
-- **Freestanding headers**: CI runs `wtbuild check-freestanding --words 200000 --seed 1 --jobs 4`;
+- **Freestanding headers**: CI runs `wtbuild check-freestanding --words 60000 --seed 1 --jobs 4`;
   `wtbuild check-freestanding --gen build/gen_eh --tables runtime/gen` checks your own lift and tables on your PC.
 - **Link step**: `wtbuild smoke` ("Prebuilt runtime" above), in release.yml on Linux and on a Windows runner.
 - **Your own dump**: the stand-ins never reach what only the real main has (the Options-row patches, `UI_SIZE_SITES`,
@@ -273,7 +288,7 @@ cargo run --release --manifest-path tools/lifter-check/Cargo.toml -- [--main <ma
 
 `--main` (default `targets/exefs/main.elf`) takes every word of your main in the forms B2recomp and Witch Time added to
 the lifter (those `lifter/test_ext.py` and `test_b3.py` checked), `--synthetic N` random words of those forms with no
-dump (CI: `--synthetic 2000 --seed 1`, in `wtbuild.yml`). It needs clang, cmake and libclang, and runs on Linux.
+dump (CI: `--synthetic 2000 --seed 1`, in `lifter-check.yml`). It needs clang, cmake and libclang, and runs on Linux.
 **Open**: on B3's main it exits 1. `sqrdmulh` / `sqdmulh` by element is wrong when both 32-bit lanes are INT32_MIN:
 `v_ielem` in `runtime/rt_ext.h` overflows its 64-bit product. Not fixed yet: any change to `rt_ext.h`
 recompiles every player's game. `--synthetic 2000` passes.

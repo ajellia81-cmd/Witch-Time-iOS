@@ -143,12 +143,6 @@ static const char *const k_default_ini =
 #endif
 "shader_prepare = first_run\r\n"
 "\r\n"
-"; profile = custom | low\r\n"
-";   custom: every key of this file as written. low: the set measured for a weak or integrated GPU (2026-10-12, Intel\r\n"
-";   integrated: 4.2 ms of GPU time per fight frame instead of 9.0): resolution_scale = 0.5, the game's own texture\r\n"
-";   filtering, vsync = clock, deband = off; those keys of the file are then not used. The log says which profile is active.\r\n"
-"profile = custom\r\n"
-"\r\n"
 "; aspect = keep | stretch      (Vulkan)\r\n"
 ";   [Recomps#1] keep: the game's 16:9 picture keeps its shape; a wider or taller window (an ultrawide monitor in\r\n"
 ";   borderless or fullscreen mode) gets black bars at the sides or at the top and bottom. stretch: the picture fills\r\n"
@@ -174,6 +168,12 @@ static const char *const k_default_ini =
 #else
 "hud_area = screen\r\n"
 #endif
+"\r\n"
+"; hud_upscale = off | 2x | 4x      (Vulkan)\r\n"
+";   off: the game's HUD and UI textures as authored.\r\n"
+";   2x / 4x: sharpens HUD and UI textures on the GPU (edge-directed + neural filter).\r\n"
+";   2x uses less VRAM; 4x is sharpest for 4K. Applies while the game runs.\r\n"
+"hud_upscale = off\r\n"
 "\r\n"
 "; frame_time_overlay = off | on\r\n"
 ";   on: the average frame time of the last second in the window title ('.. fps - 16.67 ms per frame') and as a\r\n"
@@ -206,11 +206,6 @@ static const char *const k_default_ini =
 ";   levels stays at its finest and stays drawn far away; weaker GPUs may lose frame rate. Applies while the game runs.\r\n"
 "model_lod = game\r\n"
 "\r\n"
-#ifdef WT_IOS
-"; dynamic_resolution = on | off: the scene's share (upscaler) steps down to 70 % while the GPU needs more than a frame for\r\n"
-";   seconds on end, and back up to the chosen share once there is room again; the HUD and text stay at the iPhone's.\r\n"
-"dynamic_resolution = on\r\n"
-#endif
 "; film_grain = on | off      (Vulkan)\r\n"
 ";   on: the game's moving noise over the picture. off: a clean picture; the vignette stays. Applies while the game runs.\r\n"
 "film_grain = on\r\n"
@@ -224,6 +219,11 @@ static const char *const k_default_ini =
 #else
 "deband = on\r\n"
 #endif
+"\r\n"
+"; effects = game | reduced\r\n"
+";   game: every effect and particle as on the console. reduced: hides the player's and weapons' own trails, sparkles\r\n"
+";   and shards in fights while keeping enemy attacks, hit flashes, blood and tracers. Applies while the game runs.\r\n"
+"effects = game\r\n"
 "\r\n"
 "; upscaler = off | fsr3 | fsr3_quality | fsr3_balanced | fsr3_performance | fsr3_ultra_performance      (Vulkan; experimental)\r\n"
 ";   fsr3: AMD FSR 3.1 as anti-aliasing at the internal resolution: jagged edges, shimmer and the screen-door of fading\r\n"
@@ -252,46 +252,55 @@ static const char *const k_default_ini =
 ";   the launcher downloads it from Intel's GitHub once you accept Intel's licence (Settings > Upscaling > Get XeSS;\r\n"
 ";   RecompLauncher: the Intel XeSS tick), or put your own copy there (the XeSS SDK's bin/libxess.dll, 2.0 or newer, or\r\n"
 ";   one from a game that has XeSS). Without it, or where XeSS cannot run, the FSR 3.1 mode of the same name runs instead.\r\n"
+"; upscaler = ... | fsr1 | fsr1_quality | fsr1_balanced | fsr1_performance | fsr1_ultra_performance      (Vulkan)\r\n"
+";   AMD FidelityFX FSR 1 (EASU + RCAS): lightweight single-frame spatial upscaling for integrated and older GPUs, with no\r\n"
+";   temporal history or motion vectors. Works at any resolution: fsr1 sharpens and upscales a lower internal resolution\r\n"
+";   (such as 450p, 540p, 720p or 900p) cleanly to the window size; fsr1_quality .. fsr1_ultra_performance also draw the\r\n"
+";   scene smaller above 900p and upscale it before the HUD. No extra files needed.\r\n"
+"; upscaler = ... | taa | taa_quality | taa_balanced | taa_performance | taa_ultra_performance      (Vulkan)\r\n"
+";   Built-in lightweight single-pass temporal anti-aliasing (taa) and temporal upscaling (taa_quality ..\r\n"
+";   taa_ultra_performance): uses the runtime's jitter and camera/object motion vectors with lower GPU and VRAM cost than\r\n"
+";   FSR 3.1. No extra files needed. (The game's built-in FXAA already runs by default even with upscaler = off.)\r\n"
 ";   Applies when the PC settings panel closes.\r\n"
 #ifdef WT_IOS
-";   iOS: off | scale90 | scale80 | scale70: the scene at 90 / 80 / 70 % of the screen's pixels across, brought up to the\r\n"
-";   screen in one linear step and sharpened (sharpness); the HUD and text stay at the screen's. scale80 by default: about a\r\n"
-";   third fewer pixels, the heat that slowed long fights. FSR 3.1 to the screen cost 7 ms a frame on the phone.\r\n"
-"upscaler = scale80\r\n"
+";   iOS: taa_quality by default (the scene drawn at the 1.5x-smaller size and the built-in TAA brings it up to the screen).\r\n"
+"upscaler = taa_quality\r\n"
 #else
 "upscaler = off\r\n"
 #endif
 "\r\n"
 "; sharpness = 0 .. 100      (with an upscaler mode above)\r\n"
-";   0: the picture as the upscaler gives it. Above 0 it is sharpened after the upscaler, FSR 3.1, DLSS, FSR 4 or XeSS\r\n"
-";   alike (AMD's RCAS filter): 100 is the strongest. High values can show bright outlines and more noise. Applies while\r\n"
-";   the game runs.\r\n"
+";   0: the picture as the upscaler gives it. Above 0 it is sharpened after the upscaler, FSR 1, FSR 3.1, DLSS, FSR 4,\r\n"
+";   XeSS or TAA alike (AMD's RCAS filter): 100 is the strongest. High values can show bright outlines and more noise.\r\n"
+";   Applies while the game runs.\r\n"
 #ifdef WT_IOS
 "sharpness = 40\r\n"
 #else
 "sharpness = 0\r\n"
 #endif
 "\r\n"
-"; frame_generation = off | on      (Vulkan, Windows; experimental, untested)\r\n"
-";   A generated picture is shown between every two frames of the game, so the screen gets twice the game's frame rate.\r\n"
-";   It needs an upscaler mode above (any but off: that is where the motion vectors come from), its files beside\r\n"
-";   witch-time.exe (below), and a display that shows twice the game's frame rate (120 Hz for 60 fps) or vsync = off.\r\n"
-";   Menus, movies and anything without a 3D scene are shown as they are. It adds about half a frame of delay, and the\r\n"
-";   HUD can smear on generated pictures. Where it cannot run the game is shown as before and the log says why.\r\n"
+"; frame_generation = off | on      (Vulkan; experimental)\r\n"
+";   A generated picture is shown for every real frame of the game, doubling the on-screen frame rate.\r\n"
+";   Needs a display that shows twice the game's frame rate (e.g. 60 Hz for 30 fps, 120 Hz for 60 fps) or vsync = off.\r\n"
+";   fsr / dlss (Windows): require a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and vendor DLLs beside\r\n"
+";   witch-time.exe, and add about half a frame of delay. warp (Motion Warp): built in, works on all platforms/GPUs with\r\n"
+";   any upscaler (including off and FSR 1), needs no extra files, and adds zero input delay by extrapolating forward.\r\n"
+";   Menus, movies and anything without a 3D scene are shown as they are. Where it cannot run the game is shown as before\r\n"
+";   and the log says why. Applies while the game runs.\r\n"
+";   iOS: off, the game's own 60 first; on: Motion Warp (no DLLs), 60 made between them on a 120 Hz screen.\r\n"
+"frame_generation = off\r\n"
+"\r\n"
+"; frame_generator = fsr | dlss | warp      (with frame_generation = on)\r\n"
+";   Which frame generator makes the pictures:\r\n"
+";   fsr: AMD's amd_fidelityfx_loader_vk.dll and amd_fidelityfx_framegeneration_vk.dll (Windows, FSR SDK 2.4.0+).\r\n"
+";   dlss: NVIDIA's nvngx_dlss.dll and nvngx_dlssg.dll (Windows, RTX 40 or newer).\r\n"
+";   warp: built-in Motion Warp extrapolation (cross-platform, lightweight for iGPUs, no extra files or upscaler needed).\r\n"
 ";   Applies while the game runs.\r\n"
 #ifdef WT_IOS
-";   iOS: off, the game's own 60 first; on: our own generator (no DLLs), 60 made between them on a 120 Hz screen.\r\n"
-"frame_generation = off\r\n"
+"frame_generator = warp\r\n"
 #else
-"frame_generation = off\r\n"
-#endif
-"\r\n"
-"; frame_generator = fsr | dlss      (with frame_generation = on)\r\n"
-";   Whose frame generation makes the pictures, with its files beside witch-time.exe (Get FSR 4 and Get DLSS fetch them):\r\n"
-";   fsr: AMD's amd_fidelityfx_loader_vk.dll and amd_fidelityfx_framegeneration_vk.dll (FSR SDK 2.4.0 or newer).\r\n"
-";   dlss: NVIDIA's nvngx_dlss.dll and nvngx_dlssg.dll (RTX 40 or newer).\r\n"
-";   Applies while the game runs.\r\n"
 "frame_generator = fsr\r\n"
+#endif
 "\r\n"
 "; frame_generation_hud = on | off      (with frame_generation)\r\n"
 ";   on: the generator also gets each frame as it was before the game drew its HUD over it, so health bars, the combo\r\n"
@@ -368,8 +377,20 @@ static const char *const k_default_ini =
 ";   The environment variable WT_LANGUAGE=<code> overrides this key.\r\n"
 "language = auto\r\n";
 
-#define GFX_LOW_SCALE 0.5f
-#define GFX_LOW_SCALE_TEXT "0.50"
+const GfxPreset gfx_presets[GFX_PRESET_COUNT] = {      /* [witchtime] Moon River #133's, at B3's heights: 450p, 900p (its own), 1080p, 1440p */
+    {"low",    "Low",    "0.5", "off", "off", "game"},
+    {"medium", "Medium", "1.0", "off", "on",  "game"},
+    {"high",   "High",   "1.2", "2x",  "on",  "highest"},
+    {"ultra",  "Ultra",  "1.6", "4x",  "on",  "highest"},
+};
+int gfx_preset_match(const GfxOptions *o) {
+    for (int i = 0; i < GFX_PRESET_COUNT; i++) {
+        const GfxPreset *p = &gfx_presets[i];
+        if (fabsf(o->scale - (float)atof(p->resolution_scale)) < 1e-4f && o->hud_upscale == atoi(p->hud_upscale) &&
+            o->no_deband == !strcmp(p->deband, "off") && o->model_lod_high == !strcmp(p->model_lod, "highest")) return i;
+    }
+    return -1;
+}
 static GfxOptions g_opt;
 static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
 
@@ -400,36 +421,37 @@ static void opt_path(char *out) {
     snprintf(tmp, sizeof tmp, "%s\\..\\config\\graphics.ini", exe);
     if (!_fullpath(out, tmp, MAX_PATH)) snprintf(out, MAX_PATH, "%s", tmp);
 }
-static const char *const k_upscaler[24] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
+static const char *const k_upscaler[31] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
                                            "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",      /* [witchtime] issue 190: 6 .. 10 (nvn_vk_dlss.c) */
                                            "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance",      /* [witchtime] 11 .. 15 (nvn_vk_fsr4.c) */
                                            "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",      /* [witchtime] 16 .. 20 (nvn_vk_xess.c) */
-                                           "scale90", "scale80", "scale70"};      /* [witchtime] iOS: 21 .. 23, the scene at 90 / 80 / 70 % of the picture, a linear step up (and the sharpening) instead of FSR (nvn_vk_fsr.c fsr_run) */
+                                           "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance",      /* [witchtime] 21 .. 25 (nvn_vk_fsr.c FSR 1 EASU + RCAS) */
+                                           "taa", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance"};          /* [witchtime] issue 439: 26 .. 30 (nvn_vk_fsr.c built-in TAA / TAAU) */
 static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOptions.upscaler; an unknown value is off */
-    for (int i = 1; i < 24; i++) if (!_stricmp(v, k_upscaler[i])) return i;
+    for (int i = 1; i < 31; i++) if (!_stricmp(v, k_upscaler[i])) return i;
     return 0;
 }
-static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "test") ? 3 : 0; }      /* (on: by frame_generator, below) */      /* [witchtime] GfxOptions.frame_gen (test: WT_FRAMEGEN only, the real frame twice) */
+static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "warp") ? 3 : !_stricmp(v, "test") ? 4 : 0; }      /* (on: by frame_generator, below) */      /* [witchtime] GfxOptions.frame_gen (test: WT_FRAMEGEN only, the real frame twice) */
 /* [witchtime] -1 not asked yet; 1: started in RecompLauncher's Big Picture mode, until a Display mode is picked in the panel */
 static int g_bigpicture = -1;
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     (void)once; (void)ctx;
     GfxOptions *o = arg ? (GfxOptions *)arg : &g_opt;      /* [witchtime] arg: gfx_option_set reads the file again into a copy */
-    int written = 0, unknown = 0;
+    int written = 0, unknown = 0, old_profile_low = 0;
     memset(o, 0, sizeof *o);
 #ifdef __ANDROID__
     o->handheld = 1;                               /* [witchtime] the default of a handheld (the ini written above says so too) */
 #endif
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
-    o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (profile = low and WT_TEXTURE_LOD_BIAS still change them) */
+    o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (WT_TEXTURE_LOD_BIAS still changes the bias) */
     o->width = 1280; o->height = 720; o->scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
 #ifdef WT_IOS
     /* [witchtime] iOS: the console's own picture (docked), at the screen's pixels and 120 fps (the ini written above) */
     o->scale = gfx_screen_scale(); o->window_mode = 2; o->frame_rate = 60; o->bc7_textures = 0; o->hdr = 1;
-    o->frame_gen_on = 0; o->frame_gen_kind = 1;      /* the game's own 60 first; on: 60 made between them (nvn_vk_fg.c, our generator) on the 120 Hz screen */
+    o->frame_gen_on = 0; o->frame_gen_kind = 3;      /* the game's own 60 first; on: Motion Warp (nvn_vk_fg.c, #437) makes 60 between them on the 120 Hz screen */
     o->aniso = 0; o->texture_lod_bias = 0.0f;      /* the game's own filtering, as on the console */
     o->aspect_ratio = -1.0f; o->hud_centre = 1;      /* the phone's shape (more at the sides), the HUD in the middle 16:9 */
-    o->upscaler = upscaler_of("scale80");          /* the scene at 80 % of the screen's pixels across, a linear step up and the sharpening (FSR 3.1 was 7 ms) */
+    o->upscaler = upscaler_of("taa_quality");      /* [witchtime] the built-in TAA at the 1.5x quality size (nvn_vk_fsr.c, #439) */
     o->sharpness = 0.4f;
     o->no_deband = 1;                              /* [witchtime] the console's picture; a full-screen pass at 2868x1320 */
 #endif
@@ -467,19 +489,18 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "resolution_scale")) { float v = !_stricmp(val, "screen") ? gfx_screen_scale() : (float)atof(val); if (v > 0) o->scale = v; }
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias") || !_stricmp(key, "cutscene_fps")) { }      /* [witchtime] keys of older files: not used any more */
         else if (!_stricmp(key, "frame_time_overlay")) o->overlay = !_stricmp(val, "on") || !strcmp(val, "1");
-        else if (!_stricmp(key, "profile")) o->profile = !_stricmp(val, "low");
+        else if (!_stricmp(key, "profile")) old_profile_low = !_stricmp(val, "low");      /* [witchtime] older files' key: the presets replaced it, it forces nothing now */
         else if (!_stricmp(key, "shader_wait")) o->shader_skip = !_stricmp(val, "skip");
         else if (!_stricmp(key, "latency")) g_gfx_latency = !_stricmp(val, "lowest") ? 2 : !_stricmp(val, "low") ? 1 : 0;      /* track L1 (display.c latency_mode) */
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "film_grain")) o->no_film_grain = !_stricmp(val, "off");      /* [witchtime] issue 86 */
-        else if (!_stricmp(key, "dynamic_resolution")) o->no_dynres = !_stricmp(val, "off");      /* [witchtime] iOS */
-        else if (!_stricmp(key, "frame_generation_warp")) o->fg_warp = 0;      /* [witchtime] iOS: the test row is gone; a value left in the file is not kept */
         else if (!_stricmp(key, "deband")) o->no_deband = !_stricmp(val, "off");      /* [witchtime] from Moon River #75 */
+        else if (!_stricmp(key, "effects")) o->effects_reduced = !_stricmp(val, "reduced");      /* [witchtime] issue 434 */
         else if (!_stricmp(key, "upscaler")) o->upscaler = upscaler_of(val);      /* [witchtime] issue 118 */
         else if (!_stricmp(key, "sharpness")) { float v = (float)atof(val) / 100.0f; o->sharpness = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }      /* [witchtime] issue 119 */
         else if (!_stricmp(key, "frame_generation_hud")) o->frame_gen_no_hud = !_stricmp(val, "off");      /* [witchtime] issue 119 */
-        else if (!_stricmp(key, "frame_generation")) { int k = framegen_of(val); o->frame_gen_on = !_stricmp(val, "on") || k == 1 || k == 2; if (k == 1 || k == 2) o->frame_gen_kind = k; }      /* [witchtime] issue 119: off | on (fsr, dlss: on with that generator, as a test build wrote it) */
-        else if (!_stricmp(key, "frame_generator")) { int k = framegen_of(val); if (k == 1 || k == 2) o->frame_gen_kind = k; }
+        else if (!_stricmp(key, "frame_generation")) { int k = framegen_of(val); o->frame_gen_on = !_stricmp(val, "on") || (k >= 1 && k <= 3); if (k >= 1 && k <= 3) o->frame_gen_kind = k; }      /* [witchtime] issue 119: off | on (fsr, dlss, warp: on with that generator) */
+        else if (!_stricmp(key, "frame_generator")) { int k = framegen_of(val); if (k >= 1 && k <= 3) o->frame_gen_kind = k; }
         else if (!_stricmp(key, "aspect")) o->aspect_stretch = !_stricmp(val, "stretch");      /* [Recomps#1] */
         else if (!_stricmp(key, "shader_prepare")) o->shader_prepare = !_stricmp(val, "background") ? 1 : !_stricmp(val, "off") ? 2 : 0;
         else if (!_stricmp(key, "frame_rate")) { int v = atoi(val); o->frame_rate = v < 30 ? 30 : v > 960 ? 960 : v; }      /* [Recomps#1] */
@@ -492,6 +513,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "pause_hint")) {}      /* [witchtime] read by pcmenu.c (pcmenu_hint) */
         else if (!_stricmp(key, "discord_presence")) {}      /* [witchtime] read by presence.c */
         else if (!_stricmp(key, "hud_area")) o->hud_centre = !strcmp(val, "16:9");      /* [witchtime] */
+        else if (!_stricmp(key, "hud_upscale")) o->hud_upscale = (!_stricmp(val, "4x") || !strcmp(val, "4")) ? 4 : (!_stricmp(val, "2x") || !strcmp(val, "2")) ? 2 : 0;      /* [witchtime] from Moon River #107 */
         else if (!_stricmp(key, "aspect_ratio")) { float a, b; int n = sscanf(val, "%f:%f", &a, &b); o->aspect_ratio = !_stricmp(val, "auto") ? -1.0f : n == 2 && b > 0 ? a / b : n == 1 ? a : 0.0f; }      /* [witchtime] */
         else if (!_stricmp(key, "audio_output")) o->surround = !_stricmp(val, "surround");      /* issue 351 */
         else if (!_stricmp(key, "volume")) { float v = (float)atof(val) / 100.0f; o->volume = v < 0.0f ? 0.0f : v > 2.0f ? 2.0f : v; }
@@ -508,9 +530,6 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     {   const char *e = getenv("WT_FRAMEGEN");      /* [witchtime] issue 119 */
         int kind = o->frame_gen_kind ? o->frame_gen_kind : 1;
         o->frame_gen = e ? (!_stricmp(e, "on") ? kind : framegen_of(e)) : o->frame_gen_on ? kind : 0;
-#ifdef WT_IOS
-        o->frame_gen = 0; o->frame_gen_on = 0;      /* [witchtime] iOS: frame generation out (the menu row hidden; a value left in the file is not kept) */
-#endif
     }
     {   /* [witchtime] the mip bias: -1, or WT_TEXTURE_LOD_BIAS (-3 .. 3) */
         const char *e = getenv("WT_TEXTURE_LOD_BIAS");
@@ -530,6 +549,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     }
     if (!getenv("WT_MODEL_LOD")) _putenv_s("WT_MODEL_LOD", o->model_lod_high ? "highest" : "game");      /* [witchtime] read by the game library */
     else o->model_lod_high = !_stricmp(getenv("WT_MODEL_LOD"), "highest");
+    if (!getenv("WT_EFFECTS")) _putenv_s("WT_EFFECTS", o->effects_reduced ? "reduced" : "game");      /* [witchtime] issue 434: read by the game library */
+    else o->effects_reduced = !_stricmp(getenv("WT_EFFECTS"), "reduced");
     if (!getenv("WT_CUTSCENE_FPS")) _putenv_s("WT_CUTSCENE_FPS", "60");      /* [witchtime] 60 (or frame_rate) by default; keeps an un-rebuilt game.dll at 60 too */
     /* [witchtime] aspect_ratio: the game library and the renderer read RECOMPS_ASPECT; a set variable (test runs) wins */
     if (o->aspect_ratio != -1.0f && (!(o->aspect_ratio >= 0.25f && o->aspect_ratio <= 8.0f) || fabsf(o->aspect_ratio - 16.0f / 9.0f) < 0.001f)) o->aspect_ratio = 0.0f;
@@ -553,10 +574,6 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         if (!getenv("WT_PACE_RATE")) _putenv_s("WT_PACE_RATE", n);
         printf("graphics options: frame_rate=%d: paced at %d fps, keeping real time (issue 210)\n", o->frame_rate, o->frame_rate);
     }
-    if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */
-        o->scale = GFX_LOW_SCALE; o->aniso = 0; o->texture_lod_bias = 0.0f; o->present = 0;
-        o->no_deband = 1;        /* [witchtime] the deband runs at the window's size, which resolution_scale does not make cheaper */
-    }
     {   /* issue 156: which build wrote this log. The runtime's name comes from the release (WT_VERSION, release.yml); the file is
          * the launcher that last built the game's code here (launcher/src/platform.h BUILT_VERSION): a newer runtime than
          * that after unpacking an archive over an install means Rebuild was not pressed */
@@ -568,18 +585,19 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         if (bf) { built[fread(built, 1, sizeof built - 1, bf)] = 0; fclose(bf); built[strcspn(built, "\r\n")] = 0; }
         printf("version: runtime %s; the game's code was last built by launcher %s\n", WT_VERSION, built[0] ? built : "(not recorded)");
     }
-    printf("graphics profile: %s\n", o->profile == 1 ? "low (weak or integrated GPU): resolution_scale=" GFX_LOW_SCALE_TEXT ", the game's own texture filtering, vsync=clock, deband=off; these keys of the file are not used"
-                                                     : "custom (every key of graphics.ini as written; 'profile = low' is the set for a weak or integrated GPU)");
+    if (old_profile_low && !arg) printf("graphics options: profile = low is not used any more and sets nothing; the Low graphics preset (PC settings or launcher) is its replacement\n");
+    {   int p = gfx_preset_match(o); printf("graphics preset: %s\n", p >= 0 ? gfx_presets[p].label : "Custom"); }
     static const char *const k_win[3] = {"windowed", "borderless", "fullscreen"}, *const k_vs[6] = {"clock", "on", "off", "mailbox", "display", "auto"};
-    printf("graphics options: %s (%s): renderer=%s window=%s %dx%d vsync=%s gpu=%s console_mode=%s resolution_scale=%.2f anisotropic_filtering=%d frame_time_overlay=%s aspect=%s deband=%s%s\n", o->path,
+    printf("graphics options: %s (%s): renderer=%s window=%s %dx%d vsync=%s gpu=%s console_mode=%s resolution_scale=%.2f anisotropic_filtering=%d frame_time_overlay=%s aspect=%s deband=%s effects=%s%s\n", o->path,
            written ? "written with the defaults" : f ? "read" : "NOT readable, defaults used", o->renderer ? "opengl" : "vulkan", k_win[o->window_mode], o->width, o->height, k_vs[o->present],
-           o->gpu[0] ? o->gpu : "auto", o->handheld ? "handheld" : "docked", o->scale, o->aniso, o->overlay ? "on" : "off", o->aspect_stretch ? "stretch" : "keep", o->no_deband ? "off" : "on", unknown ? " (lines with an unknown key were ignored)" : "");
+           o->gpu[0] ? o->gpu : "auto", o->handheld ? "handheld" : "docked", o->scale, o->aniso, o->overlay ? "on" : "off", o->aspect_stretch ? "stretch" : "keep", o->no_deband ? "off" : "on", o->effects_reduced ? "reduced" : "game", unknown ? " (lines with an unknown key were ignored)" : "");
     {   char pw[16]; static const char *const k_hdr[3] = {"auto", "off", "on"};      /* [Recomps#1] finding 147 */
         if (o->hdr_paper_white > 0) snprintf(pw, sizeof pw, "%.0f", o->hdr_paper_white); else snprintf(pw, sizeof pw, "auto");
         printf("graphics options: hdr=%s hdr_format=%s hdr_paper_white=%s hdr_gamma=%s hdr_peak=%.0f (0 = auto)\n", k_hdr[o->hdr], o->hdr_scrgb ? "scrgb" : "hdr10", pw, o->hdr_srgb ? "srgb" : "2.2", o->hdr_peak); }
-    {   static const char *const k_fg[4] = {"off", "fsr", "dlss", "test"};      /* (Moon River issue 42) a log without them could not say what was set */
-        printf("graphics options: upscaler=%s sharpness=%.0f frame_generation=%s frame_generator=%s frame_generation_hud=%s\n", k_upscaler[o->upscaler], o->sharpness * 100.0f,
-               o->frame_gen ? "on" : "off", k_fg[o->frame_gen ? o->frame_gen : o->frame_gen_kind ? o->frame_gen_kind : 1], o->frame_gen_no_hud ? "off" : "on"); }
+    {   static const char *const k_fg[5] = {"off", "fsr", "dlss", "warp", "test"};      /* (Moon River issue 42) a log without them could not say what was set */
+        printf("graphics options: upscaler=%s sharpness=%.0f frame_generation=%s frame_generator=%s frame_generation_hud=%s hud_upscale=%s\n", k_upscaler[o->upscaler], o->sharpness * 100.0f,
+               o->frame_gen ? "on" : "off", k_fg[o->frame_gen ? o->frame_gen : o->frame_gen_kind ? o->frame_gen_kind : 1], o->frame_gen_no_hud ? "off" : "on",
+               o->hud_upscale == 4 ? "4x" : o->hud_upscale == 2 ? "2x" : "off"); }
     if (o->scale != 1.0f && o->renderer) printf("graphics options: resolution_scale=%.2f is ignored by the OpenGL renderer (Vulkan only)\n", o->scale);
     if (o->scale != 1.0f && (o->scale < 0.25f || o->scale > 3.0f)) printf("graphics options: resolution_scale=%.2f is outside 0.25 .. 3.0: the nearest of the two is used\n", o->scale);      /* PR #8 (stephenjayakar): above 1.0 allowed (nvn_vk_draw.c RS_MAX = 2.0) */
     fflush(stdout);
@@ -683,8 +701,12 @@ int gfx_ini_refresh(const char *path) {
     size_t len, tl = strlen(k_default_ini), n = 0, k0, k1, vs, ve, fs, fe;
     char *b = ini_read_all(path, &len), *out = b ? malloc(tl + 3 * len + 8) : NULL, key[128], line[512], tmp[MAX_PATH + 8], bak[MAX_PATH + 8];
     const char *nl = b && strstr(b, "\r\n") ? "\r\n" : "\n";
-    int stale = 0, tail = 0, ok = 0;
+    int stale = 0, tail = 0, ok = 0, low = 0;
     if (!out) { free(b); return 0; }
+    if (ini_find(b, len, "profile", &fs, &fe)) {           /* [witchtime] Moon River #133: the old key goes; profile = low becomes the Low preset's values */
+        stale = 1;
+        low = fe - fs == 3 && !_strnicmp(b + fs, "low", 3);
+    }
     for (const char *t = k_default_ini, *e; *t; t = e + 2) {      /* every line of the defaults ends in CRLF */
         e = strchr(t, '\r');
         const char *v = "";
@@ -692,6 +714,10 @@ int gfx_ini_refresh(const char *path) {
         if (ini_line_split(t, tn, &k0, &k1, &vs, &ve)) {
             snprintf(key, sizeof key, "%.*s", (int)(k1 - k0), t + k0);
             if (ini_find(b, len, key, &fs, &fe)) { v = b + fs; vn = fe - fs; } else { v = t + vs; vn = ve - vs; stale = 1; }
+            const GfxPreset *lp = &gfx_presets[0];
+            const char *pv = !low ? NULL : !strcmp(key, "resolution_scale") ? lp->resolution_scale : !strcmp(key, "hud_upscale") ? lp->hud_upscale
+                                         : !strcmp(key, "deband") ? lp->deband : !strcmp(key, "model_lod") ? lp->model_lod : NULL;
+            if (pv) { v = pv; vn = strlen(pv); }
             tn = vs;
         } else if (tn) {
             snprintf(line, sizeof line, "%.*s", (int)tn, t);
@@ -704,7 +730,7 @@ int gfx_ini_refresh(const char *path) {
         while (e < len && b[e] != '\n') e++;
         if (ini_line_split(b + s, e - s, &k0, &k1, &vs, &ve)) {
             snprintf(key, sizeof key, "%.*s", (int)(k1 - k0), b + s + k0);
-            if (!ini_find(k_default_ini, tl, key, &fs, &fe)) n += (size_t)sprintf(out + n, "%s%.*s%s", tail++ ? "" : nl, (int)ve, b + s, nl);
+            if (_stricmp(key, "profile") && !ini_find(k_default_ini, tl, key, &fs, &fe)) n += (size_t)sprintf(out + n, "%s%.*s%s", tail++ ? "" : nl, (int)ve, b + s, nl);
         }
         s = e + 1;
     }
@@ -741,13 +767,14 @@ int gfx_option_set(const char *key, const char *val) {
     free(b);
     if (fclose(f) || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { DeleteFileA(tmp); printf("graphics options: %s = %s NOT written to %s\n", key, val, path); return 0; }
     if (!_stricmp(key, "model_lod")) _putenv_s("WT_MODEL_LOD", val);
+    if (!_stricmp(key, "effects")) _putenv_s("WT_EFFECTS", val);
     GfxOptions t;
     opt_load(NULL, &t, NULL);
     /* the keys that apply while the game runs (each is acted on by pcmenu.c); a key added later that applies live: one line here */
     g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
     g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.overlay = t.overlay; g_opt.volume = t.volume;
-    g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.hud_centre = t.hud_centre;
-    g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_dynres = t.no_dynres; g_opt.fg_warp = t.fg_warp; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
+    g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.hud_centre = t.hud_centre; g_opt.hud_upscale = t.hud_upscale;
+    g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.effects_reduced = t.effects_reduced; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak;      /* [witchtime] nvn_vk_draw.c reads them at every present */
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);

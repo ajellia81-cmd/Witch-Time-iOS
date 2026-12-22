@@ -90,12 +90,14 @@ const std::vector<SettingDef>& setting_defs()
 		{"frame_rate", "Frame rate", "Above 60 is experimental; next start",
 			{{"30", "30 fps"}, {"40", "40 fps"}, {"60", "60 fps"}, {"90", "90 fps"}, {"120", "120 fps"}, {"144", "144 fps"}, {"165", "165 fps"}, {"240", "240 fps"}}, 0, "60"},
 		{"frame_time_overlay", "Performance overlay", "Frame rate and frame time, top right", {{"off", "Off"}, {"on", "On"}}, 0},
+		{"graphics_preset", "Graphics preset", "Sets resolution, HUD, debanding, model detail", {{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"ultra", "Ultra"}}, 0},   // read_setting; on Display: Graphics has no room left above the band
 		{"resolution_scale", "Internal resolution", "What the game renders at; 900p is its own",
 			{{"0.4", "360p"}, {"0.5", "450p"}, {"0.6", "540p"}, {"0.75", "675p"}, {"0.8", "720p"}, {"1.0", "900p"}, {"1.2", "1080p"}, {"1.6", "1440p"}, {"2.0", "1800p"}, {"2.4", "2160p"}, {"3.0", "2700p"}},
 			1, "1.0"},
 		{"model_lod", "Model detail", "Highest keeps the finest detail at any distance", {{"game", "Game"}, {"highest", "Highest"}}, 1},
 		{"film_grain", "Film grain", "The game's moving noise; the vignette stays", {{"on", "On"}, {"off", "Off"}}, 1},
 		{"deband", "Debanding", "Smooths the color bands of dark skies and fog", {{"on", "On"}, {"off", "Off"}}, 1},
+		{"effects", "Effects", "Reduced hides player and weapon trails", {{"game", "Game"}, {"reduced", "Reduced"}}, 1},
 		{"hdr", "HDR", "Auto follows the desktop's HDR", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
 		{"hdr_paper_white", "HDR white", "White with HDR on; Auto is the desktop's",
 			{{"auto", "Auto"}, {"100", "100 nits"}, {"150", "150 nits"}, {"200", "200 nits"}, {"250", "250 nits"}, {"300", "300 nits"}, {"400", "400 nits"}}, 1},
@@ -104,15 +106,18 @@ const std::vector<SettingDef>& setting_defs()
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
 		{"aspect_ratio", "Aspect ratio", "Unlocked takes the window's shape; next start", {{"16:9", "Fixed"}, {"auto", "Unlocked"}}, 1},
 		{"hud_area", "HUD layout", "Wider than 16:9: at the edges, or centred", {{"screen", "Full Screen"}, {"16:9", "Centered"}}, 1},
+		{"hud_upscale", "HUD upscaling", "Sharpens HUD textures on GPU; 4x for 4K", {{"off", "Off"}, {"2x", "2x"}, {"4x", "4x"}}, 1, "off"},
 		{"upscaler", "Upscaling", UPSCALER_NOTE,
 			{{"off", "Off"}, {"fsr3", "FSR 3 Native AA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"}, {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_ultra_performance", "FSR 3 Ultra Performance"},
 			 {"dlaa", "DLAA"}, {"dlss_quality", "DLSS Quality"}, {"dlss_balanced", "DLSS Balanced"}, {"dlss_performance", "DLSS Performance"}, {"dlss_ultra_performance", "DLSS Ultra Performance"},
 			 {"fsr4", "FSR 4 Native AA"}, {"fsr4_quality", "FSR 4 Quality"}, {"fsr4_balanced", "FSR 4 Balanced"}, {"fsr4_performance", "FSR 4 Performance"}, {"fsr4_ultra_performance", "FSR 4 Ultra Performance"},
-			 {"xess", "XeSS Native AA"}, {"xess_quality", "XeSS Quality"}, {"xess_balanced", "XeSS Balanced"}, {"xess_performance", "XeSS Performance"}, {"xess_ultra_performance", "XeSS Ultra Performance"}}, 2},
+			 {"xess", "XeSS Native AA"}, {"xess_quality", "XeSS Quality"}, {"xess_balanced", "XeSS Balanced"}, {"xess_performance", "XeSS Performance"}, {"xess_ultra_performance", "XeSS Ultra Performance"},
+			 {"fsr1", "FSR 1"}, {"fsr1_quality", "FSR 1 Quality"}, {"fsr1_balanced", "FSR 1 Balanced"}, {"fsr1_performance", "FSR 1 Performance"}, {"fsr1_ultra_performance", "FSR 1 Ultra Performance"},
+			 {"taa", "TAA"}, {"taa_quality", "TAA Quality"}, {"taa_balanced", "TAA Balanced"}, {"taa_performance", "TAA Performance"}, {"taa_ultra_performance", "TAA Ultra Performance"}}, 2},
 		{"sharpness", "Sharpness", "After the upscaler; needs Upscaling on",
 			{{"0", "Off"}, {"20", "20 %"}, {"40", "40 %"}, {"60", "60 %"}, {"80", "80 %"}, {"100", "100 %"}}, 2},
-		{"frame_generation", "Frame generation", "Needs Upscaling on, and DLSS or FSR 4 files", {{"off", "Off"}, {"on", "On"}}, 2},
-		{"frame_generator", "Frame generation: type", "AMD's FSR, or NVIDIA's DLSS (RTX 40 or newer)", {{"fsr", "FSR"}, {"dlss", "DLSS"}}, 2},
+		{"frame_generation", "Frame generation", "Motion Warp: built in; FSR/DLSS: DLLs + upscaler", {{"off", "Off"}, {"on", "On"}}, 2},
+		{"frame_generator", "Frame generation: type", "Motion Warp (built in), FSR, or DLSS (RTX 40+)", {{"fsr", "FSR"}, {"dlss", "DLSS"}, {"warp", "Motion Warp"}}, 2},
 		{"frame_generation_hud", "Frame generation: HUD", "On keeps the HUD sharp on generated pictures", {{"on", "On"}, {"off", "Off"}}, 2},
 		{"button_prompts", "Button prompts", "Auto follows what you use",
 			{{"auto", "Auto"}, {"playstation", "PlayStation"}, {"xbox", "Xbox"}, {"switch", "Switch"}, {"keyboard", "Keyboard"}}, 3, nullptr, "/controllers.ini", "general"},
@@ -177,12 +182,34 @@ int next_option(const SettingDef& d, const std::string& value, int dir)
 			best = k, b0 = o0, b1 = o1;
 	return best >= 0 ? best : dir > 0 ? 0 : n - 1;
 }
-// a row's value in its file. Window size is two keys there, width and height (runtime/pcmenu.c's A_SIZE does the same)
+// from Moon River #133: no key of its own, it sets these (runtime/gfx_options.c gfx_presets, the same values)
+static const char* const k_preset_keys[4] = {"resolution_scale", "hud_upscale", "deband", "model_lod"};
+static const char* const k_presets[4][5] = {
+	{"low", "0.5", "off", "off", "game"},
+	{"medium", "1.0", "off", "on", "game"},
+	{"high", "1.2", "2x", "on", "highest"},
+	{"ultra", "1.6", "4x", "on", "highest"},
+};
+// a row's value in its file. Window size is two keys there, width and height (runtime/pcmenu.c's A_SIZE does the same);
+// the graphics preset is the one its four keys match, else Custom
 std::string read_setting(const std::string& config, const SettingDef& d)
 {
 	const std::string ini = config + d.file;
 	if (!std::strcmp(d.key, "size"))
 		return ini_get(ini, "", "width", "1280") + "x" + ini_get(ini, "", "height", "720");   // gfx_options.c's defaults
+	if (!std::strcmp(d.key, "graphics_preset"))
+	{
+		static const char* const dflt[4] = {"1.0", "off", "on", "game"};   // the rows' defaults
+		for (const auto& p : k_presets)
+		{
+			int m = 0;
+			while (m < 4 && same_value(ini_get(ini, "", k_preset_keys[m], dflt[m]), p[m + 1]))
+				m++;
+			if (m == 4)
+				return p[0];
+		}
+		return "Custom";
+	}
 	return ini_get(ini, d.section, d.key, default_value(d));
 }
 // borderless and fullscreen take the monitor's size, so the window size row is greyed out (pcmenu.c's lock 3)
@@ -193,6 +220,14 @@ bool setting_off(const std::string& config, const SettingDef& d)
 void write_setting(const std::string& config, const SettingDef& d, const std::string& value)
 {
 	const std::string ini = config + d.file;
+	if (!std::strcmp(d.key, "graphics_preset"))
+	{
+		for (const auto& p : k_presets)
+			if (value == p[0])
+				for (int m = 0; m < 4; m++)
+					ini_set(ini, "", k_preset_keys[m], p[m + 1]);
+		return;
+	}
 	if (const size_t x = value.find('x'); !std::strcmp(d.key, "size") && x != std::string::npos)
 	{
 		ini_set(ini, "", "width", value.substr(0, x));
@@ -1340,14 +1375,15 @@ void App::refresh_mods()
 	int on = 0, code_on = 0;
 	for (const ModEntry& m : mod_entries)
 	{
-		mods.push_back({m.label, m.note.empty() ? (m.code ? (m.data ? "Code patches and data files" : "Code patches") : "Data files, read at start") : m.note,
+		mods.push_back({m.label, m.note.empty() ? (m.code ? (m.live ? (m.data ? "Code patches and data files, switched in the game too" : "Code patches, switched in the game too")
+			: (m.data ? "Code patches and data files" : "Code patches")) : "Data files, read at start") : m.note,
 			m.builtin ? "BUILT-IN" : m.code ? (m.data ? "CODE + DATA" : "CODE") : "DATA", m.on});
 		on += m.on;
 		code_on += m.on && m.code;
 	}
 	mods_error = error;
 	mods_summary = mods.empty() ? "No mods found." : std::to_string(on) + (on == 1 ? " mod on, " : " mods on, ") + std::to_string(code_on) +
-		" of them in code. Changing a code mod rebuilds part of the game.";
+		" of them in code. A code mod built in once also switches in the game (PC Settings, Mods); others rebuild part of the game. No achievements while a code mod is on.";
 	for (const char* v : {"mods", "mods_error", "mods_summary", "mods_rebuild"})
 		model.DirtyVariable(v);
 }
@@ -1359,7 +1395,7 @@ void App::toggle_mod(int index)
 	ModEntry& m = mod_entries[size_t(index)];
 	m.on = !m.on;
 	ini_set(paths.config + "/mods.ini", "mods", m.key, m.on ? "on" : "off");
-	if (m.code)
+	if (m.code && !m.live)
 		mods_rebuild = true;
 	refresh_mods();
 	sound(0);
@@ -1396,10 +1432,11 @@ void App::refresh_settings(int bumped)
 		settings.push_back({d.name, d.note, shown, int(n),
 			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b"), setting_off(paths.config, d)});
 	}
-	// the staircase: every row steps right by the diagonal's own slope (22 degrees over a 50 dp row), so the slivers at the
-	// rows' left ends join into one line beside the rule. Ten rows (Graphics, with the converted textures) end 46 dp above the band.
-	row_step = 50.f * 0.4040f;
-	row_pitch = 50.f;
+	// the staircase: every row steps right by the diagonal's own slope (22 degrees), so the slivers at the
+	// rows' left ends join into one line beside the rule. Tabs past 11 rows tighten their pitch so the last row clears the band.
+	const int total_rows = int(settings.size()) + (tab == 1 || tab == 4 || (tab == 2 && vendor_row) ? 1 : 0);
+	row_pitch = total_rows > 11 ? 556.f / float(total_rows) : 50.f;
+	row_step = row_pitch * 0.4040f;
 	model.DirtyVariable("settings");
 	if (row_count != int(settings.size()))
 	{

@@ -765,6 +765,16 @@ halved in 2:1 steps first).
   pixels: the clouds were magnified by the scale and cut off at 1 / scale of the picture, streaks beyond. A colour array
   the game has drawn into (`VTex.drawn`) now counts as a screen image in that rule. Reproduced and checked on RADV at 1.2
   and 1.6; the 800x420 pass itself still draws at the game's size at any scale (the console's sharpness).
+- **Issue 423, final-battle cutscene (`ev6102`) radial blur and effects at a scale** (2026-12-15). In `ev6102` (Chapter 14,
+  after defeating the final boss), screen-space radial-blur and distortion draws (fs #5577, #5624) run in the 1280x717
+  scaled pass and compute UVs from `gl_FragCoord * mx_fcs`, sampling an unscaled 533x448 2D colour target (`target == 1`)
+  and a 4x4x4 dummy cloud array at unit 8. Because `fs_scr` only checked `VTex.drawn && target == 4` and `fs_sml` matched any
+  `<= 64x64` texture on any unit, those draws hit the dither own-pixels rule (`mx_fcs = 1`), shrinking the effect to
+  `1 / scale` of the frame: a smaller duplicate of the Umbran Watch burst and clamp-to-edge streaks across the right/bottom
+  37.5 % of the frame at scale 1.6 (QHD). Now any drawn colour target above 64x64 counts in `fs_scr`, and `g_fs_small` only
+  fires for the 64x64 2D dither pattern on unit 14 (matching `fsr_dither_view`). Reproduced and verified before/after on RADV
+  at scale 1.6 (`ev6102`, `WT_VK_TEXMEMO=2`, 0 mismatches, genuine unit-14 dither draws unchanged). Not run on NVIDIA or
+  Windows.
 - **Measurements later on 2026-10-25 were taken with other programs loading the machine** (a game in Java at about two
   cores and the GPU, two long-running emulator processes): 4K runs then gave 75-81 % of frames at 60 whatever the setting
   (the 96 % above was an idle machine). Only A/B runs interleaved under the same load are compared.
@@ -889,6 +899,14 @@ in the game's pixels while the rest of the picture is finer:
   registration, in the two tables of `0x7102632810` and `0x71026329d0`); stages are told by a hash of their code because
   12.9898 is also in glass, fog and sky. The game sets it per scene: 0 in Chapter 2 gameplay, 0.078-0.2 on frames 575-1248,
   0.5 on the opening book (2218-2423 of the test route). There the noise floor is 0.633 with grain, 0.180 without.
+- **`effects`** (graphics.ini, PC settings and the launcher, "Effects"; `WT_EFFECTS`; game | reduced, default game; issue 434):
+  every effect start passes through `0x7100b90780` (with `{kind, object}` at `x0`; returning `0` means no such effect, which
+  callers accept). `h_effect_play` (`runtime/game_shim_eh.c`, live via `game_effects`) with `reduced` refuses owner
+  categories `pl` (bit 1) and `wp` (bit 3), mask `0xa` (~70 % of starts in a scripted training-room fight: player limb and
+  weapon trails, sparkles, shards) while keeping enemy attack tells (`em`), common hit flashes, blood and bullet tracers
+  (kind 1). `WT_EFFECT_HIDE=<hex mask>` overrides the bitmask for testing. Earlier candidate `effect/Setting.bxm`
+  `Lod0..Lod6` (copied into `*0x71024c2038 + 0x2830` at `7100ca88f4`, read by `7100ca1790`) only distance-checks ~2 % of
+  effect parts in a fight.
 - **Texture filtering fixed, every setting on the Options tab** (2026-11-10): anisotropic filtering is 16 and the mip bias -1
   for everyone (`gfx_options.c`; `profile = low` keeps the game's own, `WT_TEXTURE_LOD_BIAS` still wins); the two keys are
   read and ignored, and their rows are gone from the panel, the Options screen and the launcher. The Options screen's
@@ -909,8 +927,9 @@ in the game's pixels while the rest of the picture is finer:
   - `LodDistance0..3` / `UseLodDistance0..3` (reader `71007d3a5c`, pairs of float + flag): the values seen are 0, -1, 0.5,
     0.25, 5 / 15, 10.8 / 26, and every Use flag is 0: an effect system's settings, not models;
   - `Lod { Lod0..Lod6 }` beside `Deletable { max, extend, vanishTime }` (reader `7100646060`, seven floats at
-    +0xc0c..+0xc24 of one object): read once, 0 10 20 30 50 80 100. Scaled by 0.2 and 3: 1.01 / 1.04 million indices a
-    frame against 1.02-1.07 million at 1 (two runs): no effect on this view (likely the breakable props' table);
+    +0xc0c..+0xc24 of one object): read once from `effect/Setting.bxm`, 0 10 20 30 50 80 100, and copied to the GAME effect
+    manager (`*0x71024c2038 + 0x2830`). Scaled by 0.2 and 3: 1.01 / 1.04 million indices a frame against 1.02-1.07 million
+    at 1 (two runs): no effect on models, and in a fight it distance-checks only ~2 % of effect parts;
   - `LOD0..LOD7` names (`71007f44ac`): an enum parser of level names (models' LOD groups or settings), reached through a
     function pointer.
   The temporary overrides were removed.
@@ -1331,7 +1350,11 @@ not changed; it is to be retired).
   converted sites at every rate (no-op at steady 60; `fps_cf` and `fps_ci` clear carry on reaching 0). `frame_rate`
   accepts `30 .. 960` (`30` and `40` added to PC settings, Options, launcher and `recomplauncher.json`): at `30`,
   30 fps-mode scenes keep the console's native 2-pass mode; at `31 .. 59`, they run at `frame_rate` (`eva142` stays at
-  30 Hz). Measured in `p100_GomoraSlider1` (10 s ride displacement, Linux, RADV, vsync = clock): 1014 units at 60 fps
+  30 Hz). A machine that cannot hold 30 fps in such a scene takes the 2-pass mode by itself at any `frame_rate` (#421,
+  `scene_two_steps` in runtime/scene_step.h: 8 frames in a row of 31.7 ms and up switch it on, 2 faster ones off; the log says
+  `fixed-step clock: below 30 fps, two logic steps a frame`), so a logic step stays near the console's 16.7 ms instead of
+  one of 37-63 ms, which made loose objects shake and dialogue trail its sound. `WT_TEST_FRAME_MS=<ms>` (test only) holds
+  every frame that long to try it on a fast machine. Measured in `p100_GomoraSlider1` (10 s ride displacement, Linux, RADV, vsync = clock): 1014 units at 60 fps
   (`step = 1.00`), 986 at 30 cap (`step = 2.02`), 983 at 40 cap (`step = 1.50`), 994 at simulated ~19.5 fps
   (`step = 2.94`, previously clamped to 2.0), and 883 at simulated 15.0 fps (`step = 3.93`, frames over 66.7 ms hit the
   4.0 ceiling); zero errors.

@@ -22,7 +22,13 @@
  * runtime/art the same way; opaque, the whole window: the launcher's look (launcher/ui/witch.rcss). The same drawing
  * makes the first-start screen (draw_prep) for nvn_vk_draw.c.
  * Some rows are not graphics.ini's: button_prompts, swap_confirm, layout and deadzone, of controllers.ini, shown by the game when it runs on (prompts.c).
- * Two pages, Graphics and Controls, as tabs by the title: L / R on the pad, Q / E on the keyboard or a click change page.
+ * Three pages, Graphics, Controls and Mods, as tabs by the title: L / R on the pad, Q / E on the keyboard (the tab before,
+ * the tab after) or a click change page. Mods (issue 253) is there only when a mod in the mods folder has code mod switches
+ * (nnfs.c mod_switch_mod_count; none: two tabs): a row a mod, Off / On, On while any of its switches runs. A change switches
+ * the game's code while the panel holds the game (each thread at its next SDK call: a mod works as the game next runs its
+ * code, one that sets a value once only after a reload) and writes config/mods.ini, so the next start keeps it; while any
+ * code mod is on, achievements are not given (achievements.c). The rows are read from nnfs.c when the panel opens and the
+ * page is entered.
  * A page of more than 10 rows scrolls with the chosen row (a bar at the right shows where; the mouse: press or drag on it).
  * Controls has the four rows of controllers.ini and Rebind buttons, which opens a page under it (back returns) with the
  * buttons of gameplay by character (docs/RE_NOTES.md section 9): A on a row, then the button
@@ -59,6 +65,7 @@ static const unsigned char k_font_uib[] = {
 extern volatile LONG g_guest_frozen;                       /* hostrt.c */
 extern volatile LONG g_display_close;                      /* display.c: the window is being closed (the game must run to exit) */
 __declspec(dllimport) extern volatile int game_model_lod;      /* game_shim_eh.c (the game library) */
+__declspec(dllimport) extern volatile int game_effects;        /* [witchtime] issue 434: game_shim_eh.c h_effect_play */
 void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly, int swap_ab);       /* nnhid.c */
 __declspec(dllimport) extern volatile int game_hud_centre;        /* [witchtime] game_shim_eh.c h_ui_element */
 int nnhid_menu_key(int vk);
@@ -94,10 +101,15 @@ int nnpad_prompts_by_letter(void);
 int nnpad_bind_get(int ch, unsigned char *out);
 int nnpad_bind_set(int ch, const unsigned char *b);
 int options_control_type(int ch);                          /* options_row.c */
+int mod_switch_mod_count(void);                            /* nnfs.c, issue 253: the mods with code mod switches (0: no Mods tab) */
+const char *mod_switch_mod_name(int i);                    /* the mod's folder name */
+int mod_switch_mod_get(int i);                             /* 1 when any of its switches runs now */
+int mod_switch_mod_set(int i, int on);                     /* writes mods.ini and switches the game's code; 0: mods.ini not written; 2: written, but its blocks are off */
+int mod_switch_any_on(void);                               /* 1 while any is on: no achievements */
 
-/* A_QUIT: ends the game. From A_PROMPTS on the Controls page's rows: A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE keys of controllers.ini (A_MOUSE_CAM .. A_MOUSE_SPIN too, on the keys' page), A_PAGE opens a page of its own (slot: 2 the pad's buttons, rows from A_CHAR on; 3 the keyboard and mouse, issue 338, rows from A_KB_RESET on) */
-enum { A_LIVE, A_MODEL, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB };
-#define ROW_VALUES 21
+/* A_QUIT: ends the game. From A_PROMPTS on the Controls page's rows: A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE keys of controllers.ini (A_MOUSE_CAM .. A_MOUSE_SPIN too, on the keys' page), A_PAGE opens a page of its own (slot: 2 the pad's buttons, rows from A_CHAR on; 3 the keyboard and mouse, issue 338, rows from A_KB_RESET on). A_MOD: the Mods page's rows (issue 253), slot = the mod */
+enum { A_LIVE, A_MODEL, A_EFFECTS, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_GFX_PRESET, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB, A_MOD };
+#define ROW_VALUES 31
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
     int apply, optional;
@@ -120,8 +132,7 @@ typedef struct {
 /* [witchtime] iOS: the panel in Korean. Rows by their key (label, help); value names and the panel's own words by the English */
 static const char *const k_kr_rows[][3] = {
     {"film_grain", "필름 그레인", "게임의 움직이는 노이즈 효과예요. 끄면 깨끗한 화면이 되고, 가장자리 어둡게 하기(비네트)는 남아요."},
-    {"upscaler", "렌더 해상도", "게임 장면을 아이폰 해상도의 몇 %로 그릴지예요. 낮출수록 GPU가 덜 일하고 덜 뜨거워져 60fps를 오래 지켜요. HUD와 글자는 항상 아이폰 해상도예요. 패널을 닫으면 적용돼요."},
-    {"dynamic_resolution", "동적 해상도", "GPU가 몇 초 동안 계속 한 프레임 안에 일을 못 끝내면 렌더 해상도를 한 단계씩(최저 70%) 낮추고, 여유가 생기면 고른 렌더 해상도까지 다시 올려요. 바뀌는 순간 잠깐 멈칫할 수 있어요. HUD와 글자는 항상 아이폰 해상도예요."},
+    {"upscaler", "업스케일링", "게임 장면을 작게 그린 뒤 TAA로 화면 크기까지 키워요. 가장자리가 부드럽고 GPU 시간이 줄어요. 끄면 게임 원래 해상도로 그려요. 설정 패널을 닫으면 적용돼요."},
     {"sharpness", "선명도", "렌더 해상도가 100%보다 낮을 때 확대한 장면을 선명하게 다듬어요. 너무 높이면 밝은 테두리와 노이즈가 보일 수 있어요."},
     {"frame_generation", "프레임 생성", "게임의 두 프레임 사이에 그림 한 장을 만들어 120Hz 화면에 120장을 보여줘요. 입력 지연이 반 프레임쯤 늘고 GPU가 더 일해요. 기본은 꺼짐: 게임 자체 60fps가 먼저예요."},
     {"aspect_ratio", "화면 비율", "고정: 게임 원래의 16:9. 해제: 아이폰 화면 모양 그대로, 양옆이 더 보여요. 다음 실행부터 적용돼요."},
@@ -174,6 +185,9 @@ static const char *kr_row(const char *key, int what, const char *en) {      /* w
 #define TRL(i, x) (x)
 #define TRH(i, x) (x)
 #endif
+/* issue 253: not keys of graphics.ini; the label is the mod's folder name (row_label) */
+#define MOD(n) {"mod_" #n, "Code mod", "A code mod from the mods folder. It switches now and works as the game next runs its code (some only after a reload), and stays so at the next start (config/mods.ini). While any code mod is on, achievements are not given.", NULL, "on", A_MOD, 0, {"off", "on"}, {"Off", "On"}, n}
+#define NMOD 32                                                /* shortcut: mods past the 32nd get no row; raise NMOD (and the MOD rows) if players have more */
 static const Row k_rows[] = {
     {"window", "Display mode", "Windowed: a window of the size below. Borderless and fullscreen cover the monitor the window is on.", NULL, "windowed", A_WINDOW, 0,
      {"windowed", "borderless", "fullscreen"}, {"Windowed", "Borderless", "Fullscreen"}},
@@ -183,6 +197,8 @@ static const Row k_rows[] = {
      {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}},
     {"frame_rate", "Frame rate (experimental)", "Target frame rate (30 to 960 in graphics.ini), keeping real time down to 15 fps. Below 60 caps cleanly for weaker hardware; above 60 some effects, input windows and countdowns may still differ from 60. Applies at the next start.", NULL, IOSD("60", "60"), A_RESTART, 0,
      {"30", "40", "60", "90", "120", "144", "165", "240"}, {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"}},
+    {"graphics_preset", "Graphics preset", "Sets internal resolution, HUD upscaling, debanding and model detail together. Each can still be changed on its own afterwards.", NULL, "medium", A_GFX_PRESET, 0,
+     {"low", "medium", "high", "ultra"}, {"Low", "Medium", "High", "Ultra"}},      /* [witchtime] from Moon River #133 (gfx_options.c gfx_presets); Custom when the rows match none */
     {"resolution_scale", "Internal resolution", "The size the game renders at (900p is its own; 496p with console_mode = handheld). Applies when this panel closes. The first time away from 900p the game may stop for a while as its shaders are prepared.", "WT_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
      {"360p", "450p", "540p", "675p", "720p", "900p", "1080p", "1440p", "1800p", "2160p", "2700p"}},
@@ -190,33 +206,27 @@ static const Row k_rows[] = {
      {"game", "highest"}, {"Game", "Highest"}},
     {"film_grain", "Film grain", "The game's moving noise over the picture. Off: a clean picture; the vignette stays.", NULL, "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}},
-#ifdef WT_IOS
-    {"upscaler", "Render resolution", "The scene at this share of the iPhone's resolution, brought up to it and sharpened; the HUD and text stay at the iPhone's. Applies when this panel closes.", "WT_UPSCALER", "scale80", A_SCALE, 0,
-     {"off", "scale90", "scale80", "scale70"},
-     {"100 % (iPhone)", "90 %", "80 %", "70 %"}},      /* [witchtime] iOS: a linear step up and RCAS instead of FSR 3.1 (7 ms a frame on the phone; nvn_vk_fsr.c fsr_run) */
-    {"dynamic_resolution", "Dynamic resolution", "While the GPU needs more than a frame for seconds on end, the scene's share steps down (to 70 % at most) and back up to the chosen Render resolution once there is room. The HUD and text stay at the iPhone's.", NULL, "on", A_LIVE, 0,
-     {"on", "off"}, {"On", "Off"}},
-#else
-    {"upscaler", "Upscaling", "Experimental: FSR 3.1, DLSS, FSR 4 or XeSS. Native AA smooths jagged edges, shimmer and fading objects over frames. Quality to Ultra Performance draw the scene smaller and upscale it (above 900p). DLAA and DLSS (Windows and Linux), FSR 4 and XeSS (Windows) need their vendor's files beside witch-time (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings download them), else FSR 3.1 runs. Applies when this panel closes.", "WT_UPSCALER", "off", A_SCALE, 0,
+    {"upscaler", "Upscaling", "TAA is lightweight built-in temporal AA/upscaling. FSR 1 is fast single-frame spatial upscaling for integrated and older GPUs (works at any resolution, including below 900p). Experimental temporal modes: FSR 3.1, DLSS, FSR 4 or XeSS smooth edges over frames and upscale above 900p. DLAA and DLSS (Windows and Linux), FSR 4 and XeSS (Windows) need their vendor's files beside witch-time (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "WT_UPSCALER", IOSD("taa_quality", "off"), A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
-      "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance"},
+      "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",
+      "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance",
+      "taa", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance"},
      {"Off", "FSR 3 Native AA", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance", "FSR 3 Ultra Performance", "DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "DLSS Ultra Performance",
-      "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance", "XeSS Native AA", "XeSS Quality", "XeSS Balanced", "XeSS Performance", "XeSS Ultra Performance"}},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
-#endif
-    {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 3, DLSS, FSR 4 or XeSS alike). Needs Upscaling on. High values can show bright outlines and more noise.", "WT_SHARPNESS", IOSD("40", "0"), A_LIVE, 0,
+      "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance", "XeSS Native AA", "XeSS Quality", "XeSS Balanced", "XeSS Performance", "XeSS Ultra Performance",
+      "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance",
+      "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance"}},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
+    {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 1, FSR 3, DLSS, FSR 4, XeSS or TAA alike). Needs Upscaling on. High values can show bright outlines and more noise.", "WT_SHARPNESS", IOSD("40", "0"), A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
-#ifdef WT_IOS
-    {"frame_generation", "Frame generation", "A picture made between every two frames of the game: 120 on the screen from the game's 60, about half a frame more delay. Things that move on their own keep their place in the made pictures. Off by default: the game's own 60 first.", "WT_FRAMEGEN", "off", A_LIVE, 0,
-#else
-    {"frame_generation", "Frame generation", "Experimental, Windows. A generated picture between every two frames: twice the frame rate on screen, about half a frame more delay. Needs Upscaling on, a 120 Hz display (or vsync off) and the vendor's files beside witch-time.exe (Get FSR 4 or Get DLSS in the launcher's Upscaling settings).", "WT_FRAMEGEN", "off", A_LIVE, 0,
-#endif
+    {"frame_generation", "Frame generation", "Experimental. Doubles the on-screen frame rate (needs 2x display refresh, e.g. 60 Hz for 30 fps / 120 Hz for 60 fps, or vsync off). Motion Warp is built in (all platforms, any upscaler, 0 added latency). FSR and DLSS (Windows) need a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and their DLLs beside witch-time.exe.", "WT_FRAMEGEN", "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}},      /* [witchtime] issue 119 (nvn_vk_fg.c) */
-    {"frame_generator", "Frame generation: type", "Whose frame generation makes the pictures. FSR: AMD's amd_fidelityfx_loader_vk.dll and amd_fidelityfx_framegeneration_vk.dll. DLSS: NVIDIA's nvngx_dlss.dll and nvngx_dlssg.dll (RTX 40 or newer). Copy them beside witch-time.exe.", NULL, "fsr", A_LIVE, 0,
-     {"fsr", "dlss"}, {"FSR", "DLSS"}},
+    {"frame_generator", "Frame generation: type", "Motion Warp: built-in lightweight extrapolation (works on all GPUs/platforms with any upscaler, including FSR 1 and Off, no extra files). FSR / DLSS (Windows): vendor DLLs beside witch-time.exe.", NULL, "fsr", A_LIVE, 0,
+     {"fsr", "dlss", "warp"}, {"FSR", "DLSS", "Motion Warp"}},
     {"frame_generation_hud", "Frame generation: HUD", "On: the generator also gets each frame without the HUD, so health bars, the combo counter and prompts stay sharp on generated pictures. Off: the finished frame only (the HUD can smear). Try Off if the HUD flickers.", "WT_FG_HUD", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
     {"deband", "Debanding", "Smooths the blocky color bands of dark skies, fog and glows. Edges and texture are kept. Off shows the picture exactly as the game draws it.", "WT_DEBAND", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}},      /* [witchtime] from Moon River #75 (nvn_vk_draw.c deband_want) */
+    {"effects", "Effects", "Game: every effect and particle as on the console. Reduced: hides the player's and weapons' own trails and sparkles in fights while keeping enemy attacks, hit flashes and blood.", "WT_EFFECTS", "game", A_EFFECTS, 0,
+     {"game", "reduced"}, {"Game", "Reduced"}},      /* [witchtime] issue 434 (game_shim_eh.c h_effect_play) */
     {"hdr", "HDR", "Auto: HDR output while the desktop's HDR is on for this monitor. The scene's lights go above white, up to HDR peak; menus and the HUD stay at white.", NULL, "auto", A_LIVE, 0,
      {"auto", "off", "on"}, {"Auto", "Off", "On"}},
     {"hdr_paper_white", "HDR white", "How bright the game's white is with HDR on. Auto: the desktop's brightness of SDR programs.", NULL, "auto", A_LIVE, 0,
@@ -229,6 +239,8 @@ static const Row k_rows[] = {
      {"16:9", "auto"}, {"Fixed", "Unlocked"}},
     {"hud_area", "HUD layout", "With an aspect ratio other than 16:9. Full Screen: health, gauges and score at the screen's edges. Centered: in a 16:9 area in the middle.", NULL, IOSD("16:9", "screen"), A_HUD, 0,
      {"screen", "16:9"}, {"Full Screen", "Centered"}},
+    {"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU (edge-directed + neural filter). 2\xC3\x97 uses less VRAM; 4\xC3\x97 is sharpest for 4K. Applies live.", "WT_HUD_UPSCALE", "off", A_LIVE, 0,
+     {"off", "2x", "4x"}, {"Off", "2\xC3\x97", "4\xC3\x97"}},
     {"frame_time_overlay", "Performance overlay", "The frame rate and the frame time of the last second, at the top right of the picture.", NULL, "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}},
     {"audio_output", "Audio output", "Stereo: the game mixes down to two channels, as a console set to stereo. Surround: the game's own 5.1 mix goes to your sound device (fewer speakers get it mixed down). Applies at the next start.", "WT_AUDIO_CHANNELS", "stereo", A_RESTART, 0,
@@ -280,7 +292,7 @@ static const Row k_rows[] = {
      {"0.25\xC3\x97", "0.5\xC3\x97", "0.75\xC3\x97", "1.0\xC3\x97", "1.25\xC3\x97", "1.5\xC3\x97", "2.0\xC3\x97", "2.5\xC3\x97", "3.0\xC3\x97"}},
     {"mouse_invert_y", "Invert mouse Y", "On: the mouse up turns the camera down.", NULL, "off", A_MOUSE_INV, 0,
      {"off", "on"}, {"Off", "On"}},
-    {"mouse_spin", "Mouse spin", "Circle the mouse to trigger 360-degree attacks, Bullet Climax and Demon Slave spins (with Mouse camera on). WASD always works too.", NULL, "on", A_MOUSE_SPIN, 0,
+    {"mouse_spin", "Mouse spin", "Circle the mouse for 360-degree attacks, Bullet Climax, Demon Slave spins, spin QTEs and Hourglass wheels (with Mouse camera on). WASD always works too.", NULL, "on", A_MOUSE_SPIN, 0,
      {"off", "on"}, {"Off", "On"}},      /* issue 194 */
     KB("kb_punch", "Punch", 2), KB("kb_kick", "Kick / Confirm", 0), KB("kb_jump", "Jump / Back", 1), KB("kb_shoot", "Shoot", 3),
     KB("kb_dodge", "Dodge", RB_ZR), KB("kb_demon", "Demon Slave", RB_ZL), KB("kb_weapon", "Weapon Switch", RB_L),
@@ -289,6 +301,9 @@ static const Row k_rows[] = {
     KB("kb_taunt", "Taunt / Menu, down", RB_DOWN), KB("kb_sub", "Subscreen", 11), KB("kb_pause", "Pause", 10),
     KB("kb_move_u", "Move up", 17), KB("kb_move_d", "Move down", 19), KB("kb_move_l", "Move left", 16), KB("kb_move_r", "Move right", 18), KB("kb_walk", "Walk", 24),
     KB("kb_cam_u", "Camera up", 21), KB("kb_cam_d", "Camera down", 23), KB("kb_cam_l", "Camera left", 20), KB("kb_cam_r", "Camera right", 22),
+    /* issue 253: the Mods page, a slot a mod (shown while n < mod_switch_mod_count()) */
+    MOD(0), MOD(1), MOD(2), MOD(3), MOD(4), MOD(5), MOD(6), MOD(7), MOD(8), MOD(9), MOD(10), MOD(11), MOD(12), MOD(13), MOD(14), MOD(15),
+    MOD(16), MOD(17), MOD(18), MOD(19), MOD(20), MOD(21), MOD(22), MOD(23), MOD(24), MOD(25), MOD(26), MOD(27), MOD(28), MOD(29), MOD(30), MOD(31),
 };
 #define NROW ((int)(sizeof k_rows / sizeof k_rows[0]))
 
@@ -306,7 +321,8 @@ static int g_swap;                                         /* swap_confirm as th
 static int g_quit_ask;                                    /* the Quit row (or the keys' Reset row) was pressed once: the next press on it does it */
 #define PCM_VIS 10                                             /* the rows a page shows at once (the launcher's) */
 static int g_scroll, g_bar[4], g_bar_n;                    /* the first row shown, of the page's; the scroll bar's box and the page's rows (0: no bar) */
-static int g_page, g_direct, g_tab_r[2][4];                /* the page: 0 Graphics, 1 Controls, 2 its buttons (g_direct: opened there, so back closes), 3 its keys; the tabs' boxes (clicks) */
+static int g_page, g_direct, g_tab_r[3][4];                /* the page: 0 Graphics, 1 Controls, 2 its buttons (g_direct: opened there, so back closes), 3 its keys, 4 Mods; the tabs' boxes (clicks) */
+static int g_mods, g_mod_fail = -1, g_mod_why;                        /* issue 253: the mods with switches (0: two tabs); the Mods row whose mods.ini write failed */
 static int g_kb[25], g_kb_col, g_cap_col;                  /* issue 338: the keys shown (first | second << 8); the column chosen (0 first key, 1 second) and the one that waits */
 static int g_ch, g_cap = -1, g_fam, g_letter;              /* the character shown; the row that waits for a button; the button names */
 static uint8_t g_b[2][16];                                 /* the layouts shown: as saved, else the game's type */
@@ -333,7 +349,7 @@ int pcmenu_key_hidden(const char *key) {
 #endif
     return 0;
 }
-static int row_on(int i) { return g_shown[i] && g_page == (k_rows[i].apply >= A_KB_RESET ? 3 : k_rows[i].apply >= A_CHAR ? 2 : k_rows[i].apply >= A_PROMPTS) && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
+static int row_on(int i) { return g_shown[i] && g_page == (k_rows[i].apply == A_MOD ? 4 : k_rows[i].apply >= A_KB_RESET ? 3 :k_rows[i].apply >= A_CHAR ? 2 : k_rows[i].apply >= A_PROMPTS) && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
 static int row_count(int i) { if (k_rows[i].apply == A_BIND) return 16; int n = 0; while (n < ROW_VALUES && k_rows[i].val[n]) n++; return n; }
 static int find_val(int i, const char *v) {
     for (int k = 0; k < row_count(i); k++) {
@@ -383,11 +399,28 @@ static int bind_assign(int slot, int button) {             /* the button that ha
     g_b_on[g_ch] = 1;
     return nnpad_bind_set(g_ch, r);
 }
+static void mods_show(void) {                              /* issue 253: the Mods rows from nnfs.c as it is now */
+    g_mods = mod_switch_mod_count();
+    if (g_mods > NMOD) g_mods = NMOD;
+    for (int i = 0; i < NROW; i++)
+        if (k_rows[i].apply == A_MOD) { g_shown[i] = k_rows[i].slot < g_mods; g_cur[i] = g_start[i] = g_shown[i] && mod_switch_mod_get(k_rows[i].slot) != 0; }
+}
+static int tab_of(int page) { return page == 4 ? 2 : page != 0; }      /* Rebind buttons and keys are under Controls */
+static int tab_page(int tab) { return tab == 2 ? 4 : tab; }
 static void page_go(int page) {
-    g_page = page; g_cap = -1; g_quit_ask = 0; g_kb_col = 0;
+    if (page == 4) mods_show();
+    g_page = page; g_cap = -1; g_quit_ask = 0; g_kb_col = 0; g_mod_fail = -1;
     if (page != 2) g_direct = 0;
     g_sel = 0;
     while (g_sel < NROW - 1 && !row_on(g_sel)) g_sel++;
+}
+static void preset_show(int first) {                       /* the preset row from what runs: a preset, or Custom */
+    int p = gfx_preset_match(gfx_options());
+    for (int i = 0; i < NROW; i++) {
+        if (k_rows[i].apply != A_GFX_PRESET) continue;
+        if ((g_cur[i] = p) < 0) snprintf(g_raw[i], sizeof g_raw[i], "Custom");
+        if (first) g_start[i] = p;
+    }
 }
 static void menu_init(void) {                              /* the first opening: the file's values = what runs */
     const GfxOptions *o = gfx_options();
@@ -403,12 +436,14 @@ static void menu_init(void) {                              /* the first opening:
         else if (r->apply == A_DEADZONE) snprintf(v, sizeof v, "%s", nnpad_deadzone_setting());
         else if (r->apply == A_MOUSE_SPIN) snprintf(v, sizeof v, "%s", nnpad_mouse_spin_setting());
         else if (r->apply == A_BIND || r->apply == A_KB) { g_shown[i] = 1; continue; }
+        else if (r->apply == A_MOD) continue;              /* (not graphics.ini's: mods_show) */
         else if (!have || r->apply >= A_QUIT) snprintf(v, sizeof v, "%s", r->dflt);
         g_shown[i] = (!r->optional || have) && !pcmenu_key_hidden(r->key);
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "deband")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
+        g_lock_why[i] = g_env_set[i] ? 1 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
+    preset_show(1);
     if (!g_shown[g_sel]) g_sel = 0;
     g_inited = 1;
 }
@@ -835,6 +870,7 @@ static const char *pad_name(int b) {                       /* the button on a pa
 }
 static const char *row_label(int i) {                      /* the words of the game's own picture of the pad for Viola, who has no weapons or demons */
     int s = k_rows[i].slot;
+    if (k_rows[i].apply == A_MOD) { const char *n = mod_switch_mod_name(s); return n && *n ? n : k_rows[i].label; }      /* issue 253: the mod's folder name */
     if (k_rows[i].apply != A_BIND || !g_ch) return TRL(i, k_rows[i].label);
     return TRW(s == RB_R ? "Block" : s == RB_ZL ? "Summon Cheshire" : s == RB_L || (s >= 12 && s <= 14) ? "Not used" : NULL) ? TRW(s == RB_R ? "Block" : s == RB_ZL ? "Summon Cheshire" : s == RB_L || (s >= 12 && s <= 14) ? "Not used" : NULL) : TRL(i, k_rows[i].label);
 }
@@ -904,7 +940,9 @@ static const char *val_name(int i) {
     }
     return g_cur[i] >= 0 ? TRW(k_rows[i].name[g_cur[i]]) : g_raw[i];
 }
+static int row_of(const char *key);
 static int row_restart(int i) {                            /* a value that is not the running one yet */
+    if (k_rows[i].apply == A_GFX_PRESET) return row_restart(row_of("resolution_scale"));      /* (its only key that waits) */
     if (g_cur[i] == g_start[i]) return 0;
     return k_rows[i].apply == A_RESTART || (k_rows[i].apply == A_SCALE && g_open) || ((k_rows[i].apply == A_WINDOW || k_rows[i].apply == A_SIZE) && g_nowin);
 }
@@ -1028,24 +1066,24 @@ static void draw_panel_words(int W, int H, float s) {
     float edge = 360 * s;                                  /* (panel_wheel's) */
     int ty = (int)(40 * s), tx = (int)(edge + 40 * TAN22 * s + 76 * s);
     float ttl = 32 * s;
-    if (g_page >= 2) text(&g_f_ui, tx, ty - (int)(14 * s), TRW(g_page == 3 ? "Controls  \xE2\x80\xBA  Rebind keys" : "Controls  \xE2\x80\xBA  Rebind buttons"), 14 * s, C_VIOLET, 2 * s);
+    if (g_page == 2 || g_page == 3) text(&g_f_ui, tx, ty - (int)(14 * s), TRW(g_page == 3 ? "Controls  \xE2\x80\xBA  Rebind keys" : "Controls  \xE2\x80\xBA  Rebind buttons"), 14 * s, C_VIOLET, 2 * s);
     text(&g_f_head, tx, ty + (int)(ttl * 0.78f), TRW("PC Settings"), ttl, C_INK, 0);
     /* the pages: tabs right of the title, between the names of the buttons that change page */
-    static const char *const pages[2] = {"Graphics", "Controls"};
+    static const char *const pages[3] = {"Graphics", "Controls", "Mods"};
     const char *kl = g_fam == 4 ? "Q" : pad_name(RB_L), *kr = g_fam == 4 ? "E" : pad_name(RB_R);
-    int pb = ty + (int)(ttl * 0.78f);
+    int pb = ty + (int)(ttl * 0.78f), on_tab = tab_of(g_page);
     float px1 = W - 50 * s - text_w(&g_f_uib, kr, 14 * s, 1 * s);
     text(&g_f_uib, px1, pb, kr, 14 * s, C_MUTE, 1 * s);
-    for (int p = 1; p >= 0; p--) {
+    for (int p = (g_mods ? 3 : 2) - 1; p >= 0; p--) {
         float w = text_w(&g_f_uib, TRW(pages[p]), 20 * s, 0);
         px1 -= w + 24 * s;
-        text(&g_f_uib, px1, pb, TRW(pages[p]), 20 * s, p == (g_page != 0) ? C_INK : C_MUTE, 0);
-        if (p == (g_page != 0)) rect((int)px1, pb + (int)(7 * s), (int)w, (int)ceilf(2 * s), C_VIOLET, 1);
+        text(&g_f_uib, px1, pb, TRW(pages[p]), 20 * s, p == on_tab ? C_INK : C_MUTE, 0);
+        if (p == on_tab) rect((int)px1, pb + (int)(7 * s), (int)w, (int)ceilf(2 * s), C_VIOLET, 1);
         g_tab_r[p][0] = (int)(px1 - 12 * s); g_tab_r[p][1] = pb - (int)(26 * s); g_tab_r[p][2] = (int)(w + 24 * s); g_tab_r[p][3] = (int)(40 * s);
     }
     text(&g_f_uib, px1 - 24 * s - text_w(&g_f_uib, kl, 14 * s, 1 * s), pb, kl, 14 * s, C_MUTE, 1 * s);
     hgrad_a(tx, ty + (int)(ttl * 1.05f), (int)(190 * s), 1, C_VIOLET, C_VIOLET, 0.5f, 0.1f);
-    text(&g_f_ui, tx, ty + (int)(ttl * 1.05f + 22 * s), TRW(g_page == 3 ? "First and second key. Actions as in the game's Control Type A." : g_page == 2 ? "Each character keeps a layout." : "The game waits while this is open."), 15 * s, C_MUTE, 1 * s);
+    text(&g_f_ui, tx, ty + (int)(ttl * 1.05f + 22 * s), TRW(g_page == 4 ? "Switches now. While any is on, achievements are not given." : g_page == 3 ? "First and second key. Actions as in the game's Control Type A." : g_page == 2 ? "Each character keeps a layout." : "The game waits while this is open."), 15 * s, C_MUTE, 1 * s);
     /* the rows: a staircase down the diagonal, both ends stepping as the launcher's rows do; the last ends 50 from the edge */
     float band_y = H - 126 * s, top = nshow > 9 ? 136 * s : 200 * s, rowh = 50 * s;
     if (top + nshow * rowh > band_y - 40 * s) rowh = (band_y - 40 * s - top) / nshow;
@@ -1067,7 +1105,18 @@ static void draw_panel_words(int W, int H, float s) {
             text(&g_f_ui, left + 6 * s, base + (int)(rowh * 0.02f), "\xC2\xBB", rowh * 0.6f, C_WHITE, 0);      /* inside the glow, where white shows */
         } else hgrad_a((int)left, y + (int)rowh - 1, (int)width, 1, C_INK, C_INK, 0.28f, 0);
         Rgb tc = g_lock_why[i] ? C_MUTE : sel ? C_WHITE : C_INK;
-        text(&g_f_ui, left + 30 * s, base, row_label(i), rpx, tc, 0.5f * s);
+        const char *lab = row_label(i);
+        char cut[64];
+        if (k_rows[i].apply == A_MOD && text_w(&g_f_ui, lab, rpx, 0.5f * s) > width - 270 * s) {      /* a long mod folder name: cut with an ellipsis before the value's '‹' */
+            size_t n = strlen(lab) < sizeof cut - 4 ? strlen(lab) : sizeof cut - 4;
+            for (;; n--) {
+                while (n && ((unsigned char)lab[n] & 0xC0) == 0x80) n--;      /* (a whole UTF-8 character) */
+                memcpy(cut, lab, n); memcpy(cut + n, "\xE2\x80\xA6", 4);
+                if (!n || text_w(&g_f_ui, cut, rpx, 0.5f * s) <= width - 270 * s) break;
+            }
+            lab = cut;
+        }
+        text(&g_f_ui, left + 30 * s, base, lab, rpx, tc, 0.5f * s);
         const char *v = val_name(i);
         float vx1 = left + width - 22 * s, vx0 = vx1 - 210 * s, vw = text_w(&g_f_uib, v, vpx, 0);
         Rgb vc = g_lock_why[i] ? C_MUTE : sel ? C_WHITE : C_VIOLET;
@@ -1108,8 +1157,8 @@ static void draw_panel_words(int W, int H, float s) {
     Rgb sc = C_INK; int dot = 0;
     if (g_lock_why[g_sel] == 1) { snprintf(st_txt, sizeof st_txt, "Set by the environment variable %s", k_rows[g_sel].env); sc = C_MUTE; }
     else if (g_lock_why[g_sel] == 3) { snprintf(st_txt, sizeof st_txt, "Borderless and fullscreen use the monitor's size"); sc = C_MUTE; }
-    else if (g_lock_why[g_sel] == 2) { snprintf(st_txt, sizeof st_txt, "Set by profile = low in graphics.ini"); sc = C_MUTE; }
-    else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "%s", TRW(k_rows[g_sel].apply == A_SCALE ? "Saved; applies when this panel closes" : "Saved; applies at the next start")); dot = 1; }
+    else if (g_sel == g_mod_fail) { snprintf(st_txt, sizeof st_txt, g_mod_why ? "Its blocks are off: turn them on in the launcher's Mods window" : "config/mods.ini could not be written; not changed"); dot = 1; }
+    else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "%s", TRW(k_rows[g_sel].apply == A_SCALE || k_rows[g_sel].apply == A_GFX_PRESET ? "Saved; applies when this panel closes" : "Saved; applies at the next start")); dot = 1; }
     else if (g_cur[g_sel] != g_start[g_sel]) snprintf(st_txt, sizeof st_txt, "%s", TRW("Applied and saved"));
     if (st_txt[0]) {
         float px = 16 * s, w = text_w(&g_f_ui, st_txt, px, 0.5f * s), xr = W - 50 * s - 22 * s;
@@ -1131,7 +1180,7 @@ static void draw_panel_words(int W, int H, float s) {
     int fb = (int)(H - 37 * s + 7 * s);
     float fpx = 20 * s;
     text(&g_f_ui, edge + fb * TAN22 + 70 * s, fb, TRW("F1  \xC2\xB7  Start + Select"), 15 * s, C_MUTE, 1 * s);
-    const char *close = TRW(g_page >= 2 && !g_direct ? "Back" : "Close");
+    const char *close = TRW((g_page == 2 || g_page == 3) && !g_direct ? "Back" : "Close");
     float wc = hint_btn(0, fb, fpx, g_swap ? 1 : 0, TRW("Change"), C_INK, C_PEARL, C_INK, 0), wb = hint_btn(0, fb, fpx, g_swap ? 0 : 1, close, C_INK, C_PEARL, C_INK, 0), x = W - 60 * s - wc - 30 * s - wb;
     hint_btn(x, fb, fpx, g_swap ? 1 : 0, TRW("Change"), C_INK, C_PEARL, C_INK, 1);
     x += wc + 30 * s;
@@ -1503,6 +1552,22 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
         return;
     }
     else if (r->apply == A_PAGE || r->apply == A_KB_RESET) return;
+    else if (r->apply == A_GFX_PRESET) {                   /* each key through its own row: written and applied as there (a row set by a variable stays) */
+        const GfxPreset *p = &gfx_presets[k];
+        const char *const key[4] = {"resolution_scale", "hud_upscale", "deband", "model_lod"}, *const val[4] = {p->resolution_scale, p->hud_upscale, p->deband, p->model_lod};
+        for (int m = 0; m < 4; m++) { int j = row_of(key[m]); set_value(j, find_val(j, val[m])); }
+        printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], g_cur[i] != k ? "not every key could change: Custom" : row_restart(i) ? "applies when the panel closes" : "applied");
+        return;
+    }
+    else if (r->apply == A_MOD) {                          /* issue 253: the game's code now (the panel holds the game), mods.ini for the next start */
+        ok = mod_switch_mod_set(r->slot, k);
+        g_cur[i] = mod_switch_mod_get(r->slot);            /* what runs now: also when not written, or its blocks are off */
+        g_mod_fail = ok == 1 ? -1 : i;
+        g_mod_why = ok;
+        g_ver++;                                           /* (the failure's line too, when the value stays) */
+        printf("pcmenu: mod %s = %s%s\n", row_label(i), r->val[k], ok == 1 ? " (applied)" : ok ? ": its blocks are off in config/mods.ini" : ": config/mods.ini could not be written");
+        return;
+    }
     else if (r->apply == A_MOUSE_CAM) ok = nnpad_mouse_cam_set(r->val[k]);
     else if (r->apply == A_MOUSE_SENS) ok = nnpad_mouse_sens_set(r->val[k]);
     else if (r->apply == A_MOUSE_INV) ok = nnpad_mouse_inv_set(r->val[k]);
@@ -1512,6 +1577,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     g_cur[i] = k;
     switch (r->apply) {
     case A_MODEL: game_model_lod = k + 1; break;
+    case A_EFFECTS: game_effects = k + 1; break;
     case A_HUD: game_hud_centre = !strcmp(r->val[k], "16:9"); break;
     case A_VSYNC: display_vsync_apply(); add_work(2); break;
     case A_WINDOW: if (g_lock_why[i + 1] != 1) g_lock_why[i + 1] = k ? 3 : 0;      /* the size row below: borderless and fullscreen take the monitor's */
@@ -1520,6 +1586,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     case A_SCALE: if (!g_open) add_work(4); break;         /* (the panel: when it closes) */
     default: break;
     }
+    preset_show(0);
     printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], !row_restart(i) ? "applied" : r->apply == A_SCALE ? "applies when the panel closes" : "applies at the next start");
 }
 /* a value's first two numbers (1.4; 1366x768; 16:10); 0 when it starts with none (auto, game) */
@@ -1590,7 +1657,7 @@ void pcmenu_key_set(const char *key, const char *val) {
     int was = g_cur[i];
     set_value(i, find_val(i, val));
     if (g_cur[i] != was) g_ver++;
-    else if (g_lock_why[i]) printf("pcmenu: %s is set by %s: not changed\n", key, g_lock_why[i] == 1 ? k_rows[i].env : g_lock_why[i] == 3 ? "the display mode" : "profile = low");
+    else if (g_lock_why[i]) printf("pcmenu: %s is set by %s: not changed\n", key, g_lock_why[i] == 1 ? k_rows[i].env : "the display mode");
     ReleaseSRWLockExclusive(&g_lock);
     if (g_work && !g_open) nvn_front_post_pcmenu();        /* (outside the lock: the job takes it, and this may wait for room in the queue) */
 }
@@ -1624,7 +1691,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
         int left = (b & BLEFT) || lx < -16000 || nnhid_menu_key(VK_LEFT), right = (b & BRIGHT) || lx > 16000 || nnhid_menu_key(VK_RIGHT);
         int ok = (b & BA) || nnhid_menu_key(VK_RETURN) || nnhid_menu_key(VK_SPACE);
         int back = (b & BB) || nnhid_menu_key(VK_ESCAPE) || nnhid_menu_key(VK_BACK) || nnhid_menu_key(VK_F1) || (b & (BPLUS | BMINUS)) == (BPLUS | BMINUS);
-        int tab = (b & (BL | BR)) || nnhid_menu_key('Q') || nnhid_menu_key('E');      /* two pages: either way is the other one */
+        int tab_next = (b & BR) || nnhid_menu_key('E'), tab = tab_next || (b & BL) || nnhid_menu_key('Q');      /* L / Q the tab before, R / E the one after (two tabs: either way is the other one) */
         int del = nnhid_menu_key(0x2E), wheel = display_mouse_wheel_take();      /* Del: a key row's chosen box is emptied */
         int dir = up ? 1 : down ? 2 : left ? 3 : right ? 4 : 0;
         ULONGLONG now = GetTickCount64();
@@ -1656,7 +1723,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
         else if (step && (dir == 3 || dir == 4)) change(g_sel, dir == 3 ? -1 : 1, 0);
         if (del && !prev_del && k_rows[g_sel].apply == A_KB) { kb_assign(k_rows[g_sel].slot, g_kb_col, 0); g_ver++; }
         if (ok && !prev_ok) { activate(g_sel, 1); g_ver++; }
-        if (tab && !prev_tab) { page_go(!g_page); g_ver++; }      /* (from the buttons: Graphics) */
+        if (tab && !prev_tab) { int nt = g_mods ? 3 : 2; page_go(tab_page((tab_of(g_page) + (tab_next ? 1 : nt - 1)) % nt)); g_ver++; }      /* (from the buttons or the keys: as from Controls) */
         int px = mx - g_rect[0], py = my - g_rect[1], click = md && !prev_click;
         if (mx >= 0 && (mx != mx0 || my != my0 || click) && px >= 0 && px < g_pw && py >= 0 && py < g_ph) {      /* the mouse: hover chooses, a click changes */
             for (int i = 0; i < NROW; i++)                 /* a row's own span: the panel covers the window, its rows step down the diagonal */
@@ -1667,8 +1734,8 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
                 }
             if (md && g_bar_n && g_cap < 0 && px >= g_bar[0] && px < g_bar[0] + g_bar[2] && py >= g_bar[1] && py < g_bar[1] + g_bar[3])
                 for (int i = 0, o = 0, want = (py - g_bar[1]) * g_bar_n / g_bar[3]; i < NROW; i++) if (row_on(i) && o++ == want) g_sel = i;
-            for (int p = 0; p < 2; p++)
-                if (click && p != g_page && px >= g_tab_r[p][0] && px < g_tab_r[p][0] + g_tab_r[p][2] && py >= g_tab_r[p][1] && py < g_tab_r[p][1] + g_tab_r[p][3]) { page_go(p); g_ver++; }
+            for (int p = 0; p < (g_mods ? 3 : 2); p++)
+                if (click && tab_page(p) != g_page && px >= g_tab_r[p][0] && px < g_tab_r[p][0] + g_tab_r[p][2] && py >= g_tab_r[p][1] && py < g_tab_r[p][1] + g_tab_r[p][3]) { page_go(tab_page(p)); g_ver++; }
             if (click && px >= g_close_r[0] && px < g_close_r[0] + g_close_r[2] && py >= g_close_r[1] && py < g_close_r[1] + g_close_r[3]) back = 1, prev_back = 0;
         }
         mx0 = mx; my0 = my;
@@ -1678,7 +1745,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
         if (g_log && (step || (ok && !prev_ok) || (back && !prev_back) || (tab && !prev_tab) || click)) printf("pcmenu: input: %s%s%s%s%s -> row %d (%s)\n", step ? (dir == 1 ? "up " : dir == 2 ? "down " : dir == 3 ? "left " : "right ") : "", ok && !prev_ok ? "A " : "", back && !prev_back ? "B " : "", tab && !prev_tab ? "page " : "", click ? "click " : "", g_sel, k_rows[g_sel].key);
         prev_ok = ok; prev_click = md; prev_tab = tab; prev_del = del;
         if (back && !prev_back && !g_close_at) {
-            if (g_page < 2 || g_direct) { g_close_at = now; g_ver++; }      /* the closing plays (PCM_CLOSE_MS); the game goes on after it */
+            if (g_page < 2 || g_page == 4 || g_direct) { g_close_at = now; g_ver++; }      /* the closing plays (PCM_CLOSE_MS); the game goes on after it */
             else {
                 AcquireSRWLockExclusive(&g_lock);
                 int from = g_page;
@@ -1693,7 +1760,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
     }
     InterlockedExchange(&g_release, 0xff);                 /* each player reads an idle pad until it has let go of everything */
     AcquireSRWLockExclusive(&g_lock);
-    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_SCALE) g_start[i] = g_cur[i];
+    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_SCALE || k_rows[i].apply == A_GFX_PRESET) g_start[i] = g_cur[i];
     InterlockedExchange(&g_open, 0);
     ReleaseSRWLockExclusive(&g_lock);
     if (!g_display_close) { add_work(4); nvn_front_post_pcmenu(); }      /* before the game goes on: its next commands come after the job */
@@ -1716,6 +1783,7 @@ static void menu_open(const char *why, int controls, int ch) {
     g_open_at = GetTickCount64(); g_close_at = 0;
     g_ch = ch;
     binds_load();
+    mods_show();
     page_go(controls ? 2 : 0); g_direct = controls;
     g_ver++;
     ReleaseSRWLockExclusive(&g_lock);

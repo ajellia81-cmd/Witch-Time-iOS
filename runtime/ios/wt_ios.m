@@ -928,7 +928,7 @@ int main(int argc, char *argv[]) {
             }
             m = fopen(mp, "w"); if (m) fclose(m);
         }
-        snprintf(mp, sizeof mp, "%s/config/.scale_default_v5", g_docs);      /* [witchtime] once: the scene at 80 % of the iPhone's resolution (scale80), sharpened; the panel has no resolution row any more */
+        snprintf(mp, sizeof mp, "%s/config/.taa_default_v6", g_docs);      /* [witchtime] once: the built-in TAA at the quality size (taa_quality) replaces our scale80 step; Motion Warp is the generator */
         m = fopen(mp, "r");
         if (m) fclose(m);
         else {
@@ -940,7 +940,9 @@ int main(int argc, char *argv[]) {
                 char *w = o, *l = b;
                 while (*l) {
                     char *e = strchr(l, '\n'); size_t len = e ? (size_t)(e - l + 1) : strlen(l);
-                    if (!strncmp(l, "upscaler ", 9) || !strncmp(l, "upscaler=", 9)) w += sprintf(w, "upscaler = scale80\r\n");
+                    if (!strncmp(l, "upscaler ", 9) || !strncmp(l, "upscaler=", 9)) w += sprintf(w, "upscaler = taa_quality\r\n");
+                    else if (!strncmp(l, "frame_generator ", 16) || !strncmp(l, "frame_generator=", 16)) w += sprintf(w, "frame_generator = warp\r\n");
+                    else if (!strncmp(l, "dynamic_resolution ", 19) || !strncmp(l, "dynamic_resolution=", 19) || !strncmp(l, "frame_generation_warp ", 22) || !strncmp(l, "frame_generation_warp=", 22)) { /* removed keys */ }
                     else if (!strncmp(l, "sharpness ", 10) || !strncmp(l, "sharpness=", 10)) w += sprintf(w, "sharpness = 40\r\n");
                     else if (!strncmp(l, "resolution_scale ", 17) || !strncmp(l, "resolution_scale=", 17)) w += sprintf(w, "resolution_scale = screen\r\n");
                     else { memcpy(w, l, len); w += len; }
@@ -948,7 +950,7 @@ int main(int argc, char *argv[]) {
                 }
                 f = fopen(ip, "wb"); if (f) { fwrite(o, 1, (size_t)(w - o), f); fclose(f); }
                 free(b); free(o);
-                printf("ios: graphics.ini: upscaler = scale80 (the scene at 80 %% of the iPhone's resolution, a linear step up), sharpness = 40\n");
+                printf("ios: graphics.ini: upscaler = taa_quality (the built-in TAA), frame_generator = warp, sharpness = 40\n");
             }
             m = fopen(mp, "w"); if (m) fclose(m);
         }

@@ -110,6 +110,9 @@ const RL_ACH_SOURCES: &[&str] = &[
     "third_party/rl_achievements/third_party/rcheevos/src/util/rc_version.c",
 ];
 const POSIX_SOURCES: &[&str] = &["plat_posix.c"];
+/// Windows and Linux: RenHDrum's bridge (issue 389), Win32 code (plat.h on Linux) that loads renhdrum.dll / librenhdrum.so
+/// beside the program; RenHDrum builds neither for Android nor for Intel Macs
+const RENHDRUM_SOURCES: &[&str] = &["third_party/renhdrum/renhdrum_recomp_bridge.c"];
 /// the player's tables, compiled on their PC into game.so: the dump's sdk data, the lifted sdk code, and the values
 /// the runtime reads (runtime/split)
 pub const TABLE_SOURCES: &[&str] = &["gen/sdkdata.c", "gen/sdklift_gen.c", "wt_tables.c"];
@@ -179,10 +182,12 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
     &["game_bind", "game_eh_bind"],
     &[
         "game_model_lod",
+        "game_effects",
         "game_rebind",
         "game_rebind_on",
         "game_rebind_live",
         "game_mouse_spin",
+        "game_mouse_spin_mrad",
         "game_mouse_cam",
         "game_mouse_cam_live",
         "game_presence",
@@ -191,6 +196,10 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
         "game_aspect_want",
         "game_opt_five",
         "game_training_inf_hp",
+        "game_mod_count",
+        "game_mod_keys",
+        "game_mod_default",
+        "game_mod_on", "game_mod_names", "game_mod_patched",
         "game_fsr_w",
         "game_fsr_h",
         "game_fsr_phases",
@@ -449,6 +458,7 @@ pub fn build_runtime(
         .iter()
         .chain(RL_ACH_SOURCES.iter())
         .chain(if t.windows() { &[][..] } else { POSIX_SOURCES })
+        .chain(if t.windows() || t == Target::Linux { RENHDRUM_SOURCES } else { &[][..] })
         .cloned()
         .collect();
     if t.android() {

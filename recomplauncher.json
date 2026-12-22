@@ -190,6 +190,17 @@
       "defaults": { "volume": "100" }
     },
     {
+      "id": "graphics_preset", "label": "Graphics preset", "group": "Graphics",
+      "help": "Sets internal resolution, HUD upscaling, debanding and model detail together. Each can still be changed on its own afterwards.",
+      "choices": [
+        { "label": "Low", "set": { "resolution_scale": "0.5", "hud_upscale": "off", "deband": "off", "model_lod": "game" } },
+        { "label": "Medium", "set": { "resolution_scale": "1.0", "hud_upscale": "off", "deband": "on", "model_lod": "game" } },
+        { "label": "High", "set": { "resolution_scale": "1.2", "hud_upscale": "2x", "deband": "on", "model_lod": "highest" } },
+        { "label": "Ultra", "set": { "resolution_scale": "1.6", "hud_upscale": "4x", "deband": "on", "model_lod": "highest" } }
+      ],
+      "defaults": { "resolution_scale": "1.0", "hud_upscale": "off", "deband": "on", "model_lod": "game" }
+    },
+    {
       "id": "resolution_scale", "label": "Internal resolution", "group": "Graphics",
       "help": "What the game renders at. 900p is the console's own; the first start at another size stops a while for its shaders.",
       "choices": [
@@ -228,6 +239,15 @@
         { "label": "Off", "set": { "deband": "off" } }
       ],
       "defaults": { "deband": "on" }
+    },
+    {
+      "id": "effects", "label": "Effects", "group": "Graphics",
+      "help": "Reduced hides the player's and weapons' own trails and sparkles in fights while keeping enemy attacks, hit flashes and blood.",
+      "choices": [
+        { "label": "Game", "set": { "effects": "game" } },
+        { "label": "Reduced", "set": { "effects": "reduced" } }
+      ],
+      "defaults": { "effects": "game" }
     },
     {
       "id": "hdr", "label": "HDR", "group": "Graphics",
@@ -296,8 +316,18 @@
       "defaults": { "hud_area": "screen" }
     },
     {
+      "id": "hud_upscale", "label": "HUD upscaling", "group": "Graphics",
+      "help": "Sharpens HUD and UI textures on the GPU. 2x uses less VRAM; 4x is sharpest for 4K.",
+      "choices": [
+        { "label": "Off", "set": { "hud_upscale": "off" } },
+        { "label": "2x", "set": { "hud_upscale": "2x" } },
+        { "label": "4x", "set": { "hud_upscale": "4x" } }
+      ],
+      "defaults": { "hud_upscale": "off" }
+    },
+    {
       "id": "upscaler", "label": "Upscaling", "group": "Upscaling",
-      "help": "FSR 3 works on any card. DLSS (NVIDIA RTX), FSR 4 (AMD, Windows) and XeSS (Windows) need their files: tick them when you prepare the game.",
+      "help": "TAA (lightweight built-in temporal AA/upscaling), FSR 1 (fast spatial, great for iGPUs) and FSR 3 work on any card. DLSS (NVIDIA RTX), FSR 4 (AMD, Windows) and XeSS (Windows) need their files: tick them when you prepare the game.",
       "choices": [
         { "label": "Off", "set": { "upscaler": "off" } },
         { "label": "FSR 3 Native AA", "set": { "upscaler": "fsr3" } },
@@ -319,7 +349,17 @@
         { "label": "XeSS Quality", "set": { "upscaler": "xess_quality" } },
         { "label": "XeSS Balanced", "set": { "upscaler": "xess_balanced" } },
         { "label": "XeSS Performance", "set": { "upscaler": "xess_performance" } },
-        { "label": "XeSS Ultra Performance", "set": { "upscaler": "xess_ultra_performance" } }
+        { "label": "XeSS Ultra Performance", "set": { "upscaler": "xess_ultra_performance" } },
+        { "label": "FSR 1", "set": { "upscaler": "fsr1" } },
+        { "label": "FSR 1 Quality", "set": { "upscaler": "fsr1_quality" } },
+        { "label": "FSR 1 Balanced", "set": { "upscaler": "fsr1_balanced" } },
+        { "label": "FSR 1 Performance", "set": { "upscaler": "fsr1_performance" } },
+        { "label": "FSR 1 Ultra Performance", "set": { "upscaler": "fsr1_ultra_performance" } },
+        { "label": "TAA", "set": { "upscaler": "taa" } },
+        { "label": "TAA Quality", "set": { "upscaler": "taa_quality" } },
+        { "label": "TAA Balanced", "set": { "upscaler": "taa_balanced" } },
+        { "label": "TAA Performance", "set": { "upscaler": "taa_performance" } },
+        { "label": "TAA Ultra Performance", "set": { "upscaler": "taa_ultra_performance" } }
       ],
       "defaults": { "upscaler": "off" }
     },

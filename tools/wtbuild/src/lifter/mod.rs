@@ -30,6 +30,8 @@ pub struct Image {
     pub patches: HashMap<i64, u32>,
     /// the frame counters that move by the game time due (fps::counters; main's, as the patches: empty for a stand-in)
     pub fps_counters: std::collections::HashSet<i64>,
+    /// [witchtime] #253: the code mods compiled in as switches (main.switches beside main.elf; the mods step writes it)
+    pub switches: crate::pchtxt::Switches,
     /// [witchtime] this main is Bayonetta 3 (PRJ_040): only then do its address tables (host overrides, UI sites, the
     /// Options rows, the frame counters) apply; program 1 of the same game (the picture book, PRJ_041) has other code
     pub b3: bool,
@@ -122,6 +124,7 @@ impl Image {
             strtab: g(5),
             patches: HashMap::new(),
             fps_counters: Default::default(),
+            switches: Default::default(),
             b3: is_b3(&img),
             img,
         }
@@ -466,6 +469,25 @@ pub struct Fn {
 pub fn local_flags() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("WTBUILD_NZCV_LOCAL").map_or(true, |v| v != "0"))
+}
+
+/// If no statement in `lines` reads or writes `fl`, strip the no-op `fl_out`/`fl_in` spills and return `false`
+/// so the function keeps NZCV untouched on `Ctx` without declaring a local `RcFlags fl`.
+pub fn strip_unused_fl(fl: bool, lines: &mut [(i64, String)]) -> bool {
+    if !fl {
+        return false;
+    }
+    if lines.iter().any(|(_, s)| s.contains("_f(&fl") || s.contains("fl.C")) {
+        return true;
+    }
+    for (_, stmt) in lines.iter_mut() {
+        if stmt == "{ fl_out(c, &fl); return; }" {
+            *stmt = "return;".to_string();
+        } else if stmt.contains("fl_") {
+            *stmt = stmt.replace("fl_out(c, &fl); ", "").replace(" fl_in(c, &fl);", "");
+        }
+    }
+    false
 }
 
 impl Fn {

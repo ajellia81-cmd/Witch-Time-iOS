@@ -5,11 +5,14 @@
 #include <stdio.h>
 #include <time.h>
 volatile LONG g_guest_frozen, g_display_close;
-volatile int game_model_lod, game_hud_centre;
+volatile int game_model_lod, game_effects, game_hud_centre;
 static GfxOptions g_o = {.width = 1920, .height = 1080, .shader_prepare = 0};
 const GfxOptions *gfx_options(void) { return &g_o; }
 int gfx_ini_get(const char *k, char *v, size_t n) { (void)k; (void)v; (void)n; return 0; }
 int gfx_option_set(const char *k, const char *v) { (void)k; (void)v; return 1; }
+const GfxPreset gfx_presets[GFX_PRESET_COUNT] = {{"low", "Low", "0.5", "off", "off", "game"}, {"medium", "Medium", "1.0", "off", "on", "game"},
+                                                 {"high", "High", "1.2", "2x", "on", "highest"}, {"ultra", "Ultra", "1.6", "4x", "on", "highest"}};
+int gfx_preset_match(const GfxOptions *o) { (void)o; return -1; }
 void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int s) { *b = 0; *lx = *ly = 0; (void)s; }
 int nnhid_menu_key(int vk) { (void)vk; return 0; }
 uint32_t nnhid_menu_pad(void) { return 0; }
@@ -44,6 +47,10 @@ int nnpad_mouse_inv_set(const char *v) { (void)v; return 1; }
 int nnpad_kb_vk(int idx) { (void)idx; return 0; }
 int nnpad_kb_set(int idx, int vk) { (void)idx; (void)vk; return 1; }
 int nnpad_kb_reset(void) { return 1; }
+int mod_switch_mod_count(void) { return 0; }
+const char *mod_switch_mod_name(int i) { (void)i; return ""; }
+int mod_switch_mod_get(int i) { (void)i; return 0; }
+int mod_switch_mod_set(int i, int on) { (void)i; (void)on; return 0; }
 static void save(const char *path) {
     FILE *f = fopen(path, "wb");
     int w = g_pw, h = g_ph; unsigned off = 54, size = off + (unsigned)w * h * 4;
