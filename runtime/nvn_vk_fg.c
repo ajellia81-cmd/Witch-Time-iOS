@@ -693,7 +693,7 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
          * pairs in WT_SHOT_DIR (the app's Documents/shots on iOS). Nothing is copied over the frame on the screen. */
         static int shot_was_on = 0, shot_n = 0;
         int on = gfx_fg_shot();
-        if (on && !shot_was_on) {
+        if (on && !shot_was_on && vt && dst_vt && vt->img && dst_vt->img) {      /* the crash of the first try: dst_vt was not made yet (NULL) */
             const char *dir = getenv("WT_SHOT_DIR");
             char path[300];
             snprintf(path, sizeof path, "%s%swarp_real_%03d.bmp", dir ? dir : "", dir ? "/" : "", shot_n); save_bmp_vk(path, vt);
