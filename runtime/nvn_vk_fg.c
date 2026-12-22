@@ -639,6 +639,58 @@ static void fgw_prepare(VTex *vd, int w, int h, int reset) {
     }
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 }
+/* [witchtime] frame_generation_shot: the Motion Warp picture (a storage image with no game texture, so save_bmp_vk cannot read it)
+ * is copied by a small compute shader into a host-visible buffer, then written as a BMP. Only R8G8B8A8_UNORM pictures. */
+static const char k_warp_dump[] =
+    "#version 450\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0, rgba8) uniform readonly image2D u_src;\n"
+    "layout(set = 0, binding = 1, std430) writeonly buffer B { uint px[]; } u_dst;\n"
+    "void main() {\n"
+    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy); ivec2 s = imageSize(u_src);\n"
+    "  if (p.x >= s.x || p.y >= s.y) return;\n"
+    "  uvec4 b = uvec4(round(imageLoad(u_src, p) * 255.0));\n"
+    "  u_dst.px[uint(p.y * s.x + p.x)] = b.r | (b.g << 8) | (b.b << 16) | (b.a << 24);\n}\n";
+static int fgw_save_picture(const char *path, VkImageView view, int w, int h) {
+    static VkDescriptorSetLayout dl; static VkPipelineLayout pl; static VkPipeline pipe; static int ok;
+    if (!ok) {
+        VkDescriptorSetLayoutBinding lb[2]; memset(lb, 0, sizeof lb);
+        lb[0].binding = 0; lb[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; lb[0].descriptorCount = 1; lb[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        lb[1].binding = 1; lb[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; lb[1].descriptorCount = 1; lb[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        ok = fgw_make_pipe(lb, 2, k_warp_dump, "Motion Warp shot", &dl, &pl, &pipe) ? 1 : -1;
+    }
+    if (ok < 0 || !view || w <= 0 || h <= 0) return 0;
+    uint64_t size = (uint64_t)w * h * 4;
+    VMem bm; VkBuffer buf = vbuf_new(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &bm);
+    if (!buf || !bm.map) { if (buf) { vkDestroyBuffer(V.device, buf, NULL); vmem_free(bm); } return 0; }
+    pass_end(); cmd_begin();
+    VkDescriptorImageInfo ii = {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorBufferInfo bi = {buf, 0, size};
+    VkWriteDescriptorSet wr[2]; memset(wr, 0, sizeof wr);
+    for (int i = 0; i < 2; i++) { wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstBinding = (uint32_t)i; wr[i].descriptorCount = 1; }
+    wr[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; wr[0].pImageInfo = &ii;
+    wr[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; wr[1].pBufferInfo = &bi;
+    vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 2, wr);
+    vkCmdDispatch(R.cmd, (uint32_t)(w + 7) / 8, (uint32_t)(h + 7) / 8, 1);
+    cmd_wait_all();
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        uint8_t head[54] = {'B', 'M'};
+        uint32_t row = ((uint32_t)w * 3 + 3) & ~3u, fsize = 54 + row * (uint32_t)h, v;
+        uint8_t *rowb = calloc(1, row);
+        memcpy(head + 2, &fsize, 4); v = 54; memcpy(head + 10, &v, 4); v = 40; memcpy(head + 14, &v, 4); memcpy(head + 18, &w, 4); memcpy(head + 22, &h, 4); head[26] = 1; head[28] = 24;
+        fwrite(head, 1, 54, f);
+        if (rowb) for (int y = h - 1; y >= 0; y--) {
+            const uint8_t *s = (const uint8_t *)bm.map + (size_t)y * w * 4;
+            for (int x = 0; x < w; x++) { rowb[x * 3] = s[x * 4 + 2]; rowb[x * 3 + 1] = s[x * 4 + 1]; rowb[x * 3 + 2] = s[x * 4]; }
+            fwrite(rowb, 1, row, f);
+        }
+        free(rowb); fclose(f);
+        printf("nvn_vk_fg: saved %s (%dx%d)\n", path, w, h);
+    }
+    vkDestroyBuffer(V.device, buf, NULL); vmem_free(bm);
+    return 1;
+}
 static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
     {   /* [witchtime] diagnostics for frame_generation_shot: the first few runs with the switch on, and why a run returns early */
         static int dbg_n = 0;
@@ -697,7 +749,7 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
             const char *dir = getenv("WT_SHOT_DIR");
             char path[300];
             snprintf(path, sizeof path, "%s%swarp_real_%03d.bmp", dir ? dir : "", dir ? "/" : "", shot_n); save_bmp_vk(path, vt);
-            snprintf(path, sizeof path, "%s%swarp_gen_%03d.bmp", dir ? dir : "", dir ? "/" : "", shot_n); save_bmp_vk(path, dst_vt);
+            snprintf(path, sizeof path, "%s%swarp_gen_%03d.bmp", dir ? dir : "", dir ? "/" : "", shot_n); if (dst_vt->fmt == VK_FORMAT_R8G8B8A8_UNORM) fgw_save_picture(path, dst_view, dst_vt->w, dst_vt->h); else printf("nvn_vk_fg: %s not saved: the picture format %d is not R8G8B8A8_UNORM\n", path, (int)dst_vt->fmt);
             printf("nvn_vk_fg: frame generation pictures saved (%d): real %dx%d, generated %dx%d\n", shot_n, vt->w, vt->h, dst_vt->w, dst_vt->h);
             shot_n++;
         }
