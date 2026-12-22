@@ -104,7 +104,8 @@ MMRESULT waveOutOpen(HWAVEOUT *out, UINT dev, const WAVEFORMATEX *f, DWORD_PTR c
     if (!w->stream) { printf("nn::audio: no SDL playback device: %s\n", SDL_GetError()); SDL_DestroyMutex(w->lock); SDL_free(w); return MMSYSERR_NODRIVER; }
 #ifdef WT_IOS
     out_track(w, 1);
-    if (!g_audio_held)
+    if (g_audio_held) { SDL_PauseAudioStreamDevice(w->stream); printf("nn::audio: an output opened while the app is away: paused at once\n"); }
+    else
 #endif
     SDL_ResumeAudioStreamDevice(w->stream);           /* waveOutOpen plays at once (SDL opens paused) */
     printf("nn::audio: SDL audio %s, %d Hz, %d channels\n", SDL_GetCurrentAudioDriver(), spec.freq, spec.channels);
