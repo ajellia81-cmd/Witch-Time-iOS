@@ -7378,6 +7378,7 @@ static void save_bmp_vk(const char *path, VTex *vt) {
         vkDestroyBuffer(V.device, buf, NULL); vmem_free(m2);
         return;
     }
+    if (!vt->t) { printf("nvn_vk: screenshot: %s has no game texture to read back; not saved\n", path); return; }   /* a bare VTex (e.g. the frame generation output) crashed here before */
     if (vt->rs) { w = vt->t->b.width; h = vt->t->b.height; }      /* track O: read_region takes the game's rectangle */
     if (vt->bpb != 4 || vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT) { printf("nvn_vk: screenshot: the window texture's format %d is not an 8-bit RGBA one; not saved\n", (int)vt->fmt); return; }
     /* session 5: through read_region, the path of ReadTexels / CopyTextureToBuffer (so every screenshot exercises it) */
