@@ -108,7 +108,7 @@ int mod_switch_mod_set(int i, int on);                     /* writes mods.ini an
 int mod_switch_any_on(void);                               /* 1 while any is on: no achievements */
 
 /* A_QUIT: ends the game. From A_PROMPTS on the Controls page's rows: A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE keys of controllers.ini (A_MOUSE_CAM .. A_MOUSE_SPIN too, on the keys' page), A_PAGE opens a page of its own (slot: 2 the pad's buttons, rows from A_CHAR on; 3 the keyboard and mouse, issue 338, rows from A_KB_RESET on). A_MOD: the Mods page's rows (issue 253), slot = the mod */
-enum { A_LIVE, A_MODEL, A_EFFECTS, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_GFX_PRESET, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB, A_MOD };
+enum { A_LIVE, A_MODEL, A_EFFECTS, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_GFX_PRESET, A_QUIT, A_GFX_RESET, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB, A_MOD };
 #define ROW_VALUES 31
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
@@ -140,6 +140,7 @@ static const char *const k_kr_rows[][3] = {
     {"frame_time_overlay", "성능 표시", "오른쪽 위에 최근 1초의 프레임 레이트와 프레임 시간을 보여줘요."},
     {"volume", "볼륨", "게임 소리 크기예요. 100%가 게임 원래 크기이고, 그 이상은 큰 소리가 찢어질 수 있어요."},
     {"language", "언어", "게임 언어예요. 자동은 아이폰 언어를 따라가요. 다음 실행부터 적용돼요."},
+    {"gfx_reset", "그래픽 기본값으로", "이 페이지의 그래픽 설정을 이 버전의 기본값으로 되돌려요. 한 번 더 누르면 적용돼요."},
     {"quit", "게임 종료", "저장 중인 게 있으면 마친 뒤 앱을 닫아요. 마지막 저장 이후 진행은 사라져요. 한 번 더 눌러야 종료돼요."},
     {"bind_character", "캐릭터", "캐릭터마다 버튼 배치를 따로 가져요."},
     {"bind_preset", "프리셋", "게임의 네 가지 조작 타입에서 시작해요. 게임 설정: 따로 배치하지 않고 저장 데이터의 설정 그대로."},
@@ -197,8 +198,6 @@ static const Row k_rows[] = {
      {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}},
     {"frame_rate", "Frame rate (experimental)", "Target frame rate (30 to 960 in graphics.ini), keeping real time down to 15 fps. Below 60 caps cleanly for weaker hardware; above 60 some effects, input windows and countdowns may still differ from 60. Applies at the next start.", NULL, IOSD("60", "60"), A_RESTART, 0,
      {"30", "40", "60", "90", "120", "144", "165", "240"}, {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"}},
-    {"graphics_preset", "Graphics preset", "Sets internal resolution, HUD upscaling, debanding and model detail together. Each can still be changed on its own afterwards.", NULL, "medium", A_GFX_PRESET, 0,
-     {"low", "medium", "high", "ultra"}, {"Low", "Medium", "High", "Ultra"}},      /* [witchtime] from Moon River #133 (gfx_options.c gfx_presets); Custom when the rows match none */
     {"resolution_scale", "Internal resolution", "The size the game renders at (900p is its own; 496p with console_mode = handheld). Applies when this panel closes. The first time away from 900p the game may stop for a while as its shaders are prepared.", "WT_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
      {"360p", "450p", "540p", "675p", "720p", "900p", "1080p", "1440p", "1800p", "2160p", "2700p"}},
@@ -206,7 +205,17 @@ static const Row k_rows[] = {
      {"game", "highest"}, {"Game", "Highest"}},
     {"film_grain", "Film grain", "The game's moving noise over the picture. Off: a clean picture; the vignette stays.", NULL, "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}},
-    {"upscaler", "Upscaling", "TAA is lightweight built-in temporal AA/upscaling. FSR 1 is fast single-frame spatial upscaling for integrated and older GPUs (works at any resolution, including below 900p). Experimental temporal modes: FSR 3.1, DLSS, FSR 4 or XeSS smooth edges over frames and upscale above 900p. DLAA and DLSS (Windows and Linux), FSR 4 and XeSS (Windows) need their vendor's files beside witch-time (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "WT_UPSCALER", IOSD("taa_quality", "off"), A_SCALE, 0,
+    {"upscaler", "Upscaling", ""
+#ifdef WT_IOS
+     "TAA is the built-in temporal AA and upscaler: the scene is drawn smaller and brought up to the screen with its edges smoothed. FSR 1 is the lightest single-frame upscaler. Applies when this panel closes."
+#else
+     "TAA is lightweight built-in temporal AA/upscaling. FSR 1 is fast single-frame spatial upscaling for integrated and older GPUs (works at any resolution, including below 900p). Experimental temporal modes: FSR 3.1, DLSS, FSR 4 or XeSS smooth edges over frames and upscale above 900p. DLAA and DLSS (Windows and Linux), FSR 4 and XeSS (Windows) need their vendor's files beside witch-time (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes."
+#endif
+     ", "WT_UPSCALER", IOSD("taa_quality", "off"), A_SCALE, 0,
+#ifdef WT_IOS
+     {"off", "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance", "taa", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance"},
+     {"Off", "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance", "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance"}},      /* [witchtime] iOS: only what runs here (no DLSS, FSR 3 / 4 or XeSS on the phone) */
+#else
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
       "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",
       "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance",
@@ -215,7 +224,14 @@ static const Row k_rows[] = {
       "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance", "XeSS Native AA", "XeSS Quality", "XeSS Balanced", "XeSS Performance", "XeSS Ultra Performance",
       "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance",
       "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance"}},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
-    {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 1, FSR 3, DLSS, FSR 4, XeSS or TAA alike). Needs Upscaling on. High values can show bright outlines and more noise.", "WT_SHARPNESS", IOSD("40", "0"), A_LIVE, 0,
+#endif
+    {"sharpness", "Sharpness", ""
+#ifdef WT_IOS
+     "Sharpens the picture after the upscaler (FSR 1 or TAA). Needs Upscaling on. High values can show bright outlines and more noise."
+#else
+     "Sharpens the picture after the upscaler (FSR 1, FSR 3, DLSS, FSR 4, XeSS or TAA alike). Needs Upscaling on. High values can show bright outlines and more noise."
+#endif
+     ", "WT_SHARPNESS", IOSD("40", "0"), A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
     {"frame_generation", "Frame generation", "Experimental. Doubles the on-screen frame rate (needs 2x display refresh, e.g. 60 Hz for 30 fps / 120 Hz for 60 fps, or vsync off). Motion Warp is built in (all platforms, any upscaler, 0 added latency). FSR and DLSS (Windows) need a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and their DLLs beside witch-time.exe.", "WT_FRAMEGEN", "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}},      /* [witchtime] issue 119 (nvn_vk_fg.c) */
@@ -250,6 +266,8 @@ static const Row k_rows[] = {
     {"language", "Language", "The game's language. Auto follows your system display language. Applies at the next start.", "WT_LANGUAGE", "auto", A_RESTART, 0,
      {"auto", "en-US", "fr", "de", "it", "es", "ja", "ko", "zh-Hans", "zh-Hant", "ru"},
      {"Auto", "English", "French", "German", "Italian", "Spanish", "Japanese", "Korean", "Chinese (Simp.)", "Chinese (Trad.)", "Russian"}},
+    {"gfx_reset", "Reset graphics to defaults", "Every graphics setting on this page as this version starts it. A asks once more first.", NULL, "reset", A_GFX_RESET, 0,
+     {"reset"}, {"Reset"}},
 #ifdef WT_IOS
     {"quit", "Quit game", "Closes the app once a save in progress is written. Progress since the last save is lost. A asks once more first.", NULL, "quit", A_QUIT, 0,
 #else
@@ -318,6 +336,7 @@ static char g_raw[NROW][32];                               /* a value of the fil
 static unsigned g_ver;
 static int g_env_set[NROW];
 static int g_swap;                                         /* swap_confirm as this opening of the panel began: a change must not turn the press that made it into "close" */
+static int g_gfx_ask;                                   /* the graphics Reset row was pressed once: the next press on it does it */
 static int g_quit_ask;                                    /* the Quit row (or the keys' Reset row) was pressed once: the next press on it does it */
 #define PCM_VIS 10                                             /* the rows a page shows at once (the launcher's) */
 static int g_scroll, g_bar[4], g_bar_n;                    /* the first row shown, of the page's; the scroll bar's box and the page's rows (0: no bar) */
@@ -337,7 +356,7 @@ int pcmenu_key_hidden(const char *key) {
 #ifdef WT_IOS
     /* [witchtime] iOS: always the whole screen at its refresh, no HDR path, no DLLs for frame generation, stereo sound, no
      * keyboard or mouse (docs/IOS.md, "Settings") */
-    static const char *const k[] = {"window", "size", "vsync", "frame_generation", "frame_generator", "frame_generation_hud",      /* frame generation: off for good (ceedd2a8: the camera's vectors fit 18 % of the moving pictures) */ "hdr", "hdr_paper_white", "hdr_peak",
+    static const char *const k[] = {"window", "size", "vsync", "frame_generator",      /* frame generation rows are shown (Motion Warp only: frame_generator stays hidden) */ "hdr", "hdr_paper_white", "hdr_peak",
                                     "frame_rate", "resolution_scale", "model_lod", "deband",      /* 60 fixed (120 is frame generation's); the iPhone's resolution (Render resolution: the scene's share); heavier than the console; not the console's picture */
                                     "aspect", "audio_output", "kb_controls", "kb_reset", "mouse_camera", "mouse_sensitivity", "mouse_invert_y", "mouse_spin"};
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (!strcmp(key, k[i])) return 1;
@@ -931,6 +950,7 @@ static const char *val_name(int i) {
     if (i == g_cap) return TRW("Press a button\xE2\x80\xA6");
     if (k_rows[i].apply == A_QUIT && g_quit_ask) return TRW("Press again to quit");
     if (k_rows[i].apply == A_KB_RESET && g_quit_ask) return "Press again to reset";
+    if (k_rows[i].apply == A_GFX_RESET && g_gfx_ask) return "Press again to reset";
     if (k_rows[i].apply == A_KB) return "";               /* (its two boxes are drawn by the row) */
     if (k_rows[i].apply == A_BIND) return pad_name(g_cur[i]);
     if (g_cur[i] >= 0 && k_rows[i].apply == A_SCALE && !strcmp(k_rows[i].key, "resolution_scale") && gfx_options()->handheld) {      /* the names are docked heights; handheld scenes are 496 high (nvn_vk_draw.c rs_handheld) */
@@ -1623,6 +1643,18 @@ static int activate(int i, int dir) {                      /* A or a click on a 
         if (!g_quit_ask) { g_quit_ask = 1; return 1; }
         g_quit_ask = 0;
         if (nnpad_kb_reset()) { kb_show(); printf("pcmenu: keyboard and mouse reset to the defaults\n"); }
+        return 1;
+    }
+    if (k_rows[i].apply == A_GFX_RESET) {
+        if (!g_gfx_ask) { g_gfx_ask = 1; return 1; }
+        g_gfx_ask = 0;
+        for (int r = 0; r < NROW; r++) {
+            const Row *q = &k_rows[r];
+            if (!q->key || !q->dflt || q->apply >= A_PROMPTS || q->apply == A_SIZE || q->apply == A_GFX_RESET || !g_shown[r]) continue;
+            int k = find_val(r, q->dflt);
+            if (k >= 0) set_value(r, k);
+        }
+        printf("pcmenu: graphics settings reset to the defaults\n");
         return 1;
     }
     if (k_rows[i].apply == A_QUIT) {
