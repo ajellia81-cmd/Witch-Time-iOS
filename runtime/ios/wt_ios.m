@@ -465,7 +465,8 @@ static void deflection(float dx, float dy, float *ox, float *oy) {
 static void send_button(TButton *b, int down) {
     if (b->button == MENU_KEY) { display_ios_key(SDL_SCANCODE_F1, down); return; }
     if (!g_vjoy) return;
-    if (b->axis != NO_AXIS) SDL_SetJoystickVirtualAxis(g_vjoy, b->axis, down ? SDL_JOYSTICK_AXIS_MAX : 0);
+    /* a trigger rests at the bottom of its raw range (-32768, as nnpad's vj_clear): releasing to 0 would read as half pressed */
+    if (b->axis != NO_AXIS) SDL_SetJoystickVirtualAxis(g_vjoy, b->axis, down ? SDL_JOYSTICK_AXIS_MAX : -32768);
     else SDL_SetJoystickVirtualButton(g_vjoy, b->button, down);
 }
 static void send_stick(TStick *s, int axis_x) {
