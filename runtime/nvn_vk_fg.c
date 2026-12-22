@@ -642,7 +642,7 @@ static void fgw_prepare(VTex *vd, int w, int h, int reset) {
 static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
     {   /* [witchtime] diagnostics for frame_generation_shot: the first few runs with the switch on, and why a run returns early */
         static int dbg_n = 0;
-        if (gfx_options()->fg_shot && dbg_n++ < 8)
+        if (gfx_fg_shot() && dbg_n++ < 8)
             printf("nvn_vk_fg: shot switch on: warp run (ok %d, reset %d, prep %lld, scene %lld, nearest %d, tiles %d, votes %d)\n",
                    FW.ok, reset, (long long)FW.prep, (long long)G.scene_frame, FW.nearest.vt != NULL, FW.tiles.vt != NULL, FW.votes.vt != NULL);
     }
@@ -692,7 +692,7 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
     {   /* frame_generation_shot = on (panel): each time it turns on, the real frame and the Motion Warp picture are saved as BMP
          * pairs in WT_SHOT_DIR (the app's Documents/shots on iOS). Nothing is copied over the frame on the screen. */
         static int shot_was_on = 0, shot_n = 0;
-        int on = gfx_options()->fg_shot;
+        int on = gfx_fg_shot();
         if (on && !shot_was_on) {
             const char *dir = getenv("WT_SHOT_DIR");
             char path[300];

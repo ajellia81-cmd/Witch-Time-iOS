@@ -63,3 +63,5 @@ typedef struct { const char *id, *label, *resolution_scale, *hud_upscale, *deban
 extern const GfxPreset gfx_presets[GFX_PRESET_COUNT];
 int gfx_preset_match(const GfxOptions *o);                 /* [witchtime] the preset o is, 0 .. GFX_PRESET_COUNT - 1; -1 = Custom */
 #endif
+
+int gfx_fg_shot(void);      /* [witchtime] frame_generation_shot as the panel last set it (nvn_vk_fg.c) */

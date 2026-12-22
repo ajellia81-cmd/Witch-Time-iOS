@@ -756,7 +756,11 @@ int gfx_ini_refresh(const char *path) {
     free(b);
     return ok;
 }
+/* [witchtime] the panel writes its switches to the file only; the options are read once, so the live value of the test pictures switch is kept here */
+static int g_fg_shot_live = -1;
+int gfx_fg_shot(void) { return g_fg_shot_live >= 0 ? g_fg_shot_live : gfx_options()->fg_shot; }
 int gfx_option_set(const char *key, const char *val) {
+    if (!_stricmp(key, "frame_generation_shot")) g_fg_shot_live = !_stricmp(val, "on");
     const char *path = gfx_options()->path;
     if (!_stricmp(key, "window")) g_bigpicture = 0;      /* the player's pick counts from now on, Windowed too */
     size_t len, vs, ve, vl = strlen(val), done = 0;
