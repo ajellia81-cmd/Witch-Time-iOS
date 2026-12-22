@@ -640,6 +640,12 @@ static void fgw_prepare(VTex *vd, int w, int h, int reset) {
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 }
 static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
+    {   /* [witchtime] diagnostics for frame_generation_shot: the first few runs with the switch on, and why a run returns early */
+        static int dbg_n = 0;
+        if (gfx_options()->fg_shot && dbg_n++ < 8)
+            printf("nvn_vk_fg: shot switch on: warp run (ok %d, reset %d, prep %lld, scene %lld, nearest %d, tiles %d, votes %d)\n",
+                   FW.ok, reset, (long long)FW.prep, (long long)G.scene_frame, FW.nearest.vt != NULL, FW.tiles.vt != NULL, FW.votes.vt != NULL);
+    }
     if (FW.ok != 1 || FW.prep != G.scene_frame || !FW.nearest.vt || !FW.tiles.vt || !FW.votes.vt) return 0;
     if (reset || FW.reset) { fg_copy(vt, out); return 1; }
     int is_srgb = fsr_unorm_of(vt->fmt) != 0, srgb_enc = 0, need_blit = 0;
