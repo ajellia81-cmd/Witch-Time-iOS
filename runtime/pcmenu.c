@@ -219,7 +219,7 @@ static const Row k_rows[] = {
 #else
      "TAA is lightweight built-in temporal AA/upscaling. FSR 1 is fast single-frame spatial upscaling for integrated and older GPUs (works at any resolution, including below 900p). Experimental temporal modes: FSR 3.1, DLSS, FSR 4 or XeSS smooth edges over frames and upscale above 900p. DLAA and DLSS (Windows and Linux), FSR 4 and XeSS (Windows) need their vendor's files beside witch-time (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes."
 #endif
-     ", "WT_UPSCALER", IOSD("taa_quality", "off"), A_SCALE, 0,
+     , "WT_UPSCALER", IOSD("taa_quality", "off"), A_SCALE, 0,
 #ifdef WT_IOS
      {"off", "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance", "taa", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance"},
      {"Off", "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance", "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance"}},      /* [witchtime] iOS: only what runs here (no DLSS, FSR 3 / 4 or XeSS on the phone) */
@@ -239,7 +239,7 @@ static const Row k_rows[] = {
 #else
      "Sharpens the picture after the upscaler (FSR 1, FSR 3, DLSS, FSR 4, XeSS or TAA alike). Needs Upscaling on. High values can show bright outlines and more noise."
 #endif
-     ", "WT_SHARPNESS", IOSD("40", "0"), A_LIVE, 0,
+     , "WT_SHARPNESS", IOSD("40", "0"), A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
     {"frame_generation", "Frame generation", "Experimental. Doubles the on-screen frame rate (needs 2x display refresh, e.g. 60 Hz for 30 fps / 120 Hz for 60 fps, or vsync off). Motion Warp is built in (all platforms, any upscaler, 0 added latency). FSR and DLSS (Windows) need a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and their DLLs beside witch-time.exe.", "WT_FRAMEGEN", "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}},      /* [witchtime] issue 119 (nvn_vk_fg.c) */
