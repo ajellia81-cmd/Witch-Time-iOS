@@ -48,6 +48,7 @@ typedef struct {
     char language[16];      /* [witchtime] language = auto ("") | en-US | fr | de | it | es | ja | ko | zh-Hans | zh-Hant | ru;
                              * env WT_LANGUAGE wins; read by nnmisc.c desired_language */
     int hud_upscale;        /* [witchtime] hud_upscale = off (0, default) | 2x (2) | 4x (4); nvn_vk_hudup.c (env WT_HUD_UPSCALE wins) */
+    int fg_shot;            /* [witchtime] frame_generation_shot = off (0) | on (1): each time it turns on, the real and the Motion Warp pictures are saved to <Documents>/shots (nvn_vk_fg.c) */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: frame_rate (30 .. 960; WT_PACE_120=0 above 60: 60) */

@@ -846,6 +846,7 @@ int main(int argc, char *argv[]) {
         NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
         snprintf(g_docs, sizeof g_docs, "%s", docs.UTF8String);
         snprintf(g_elf, sizeof g_elf, "%s/game/main.elf", NSBundle.mainBundle.bundlePath.UTF8String);
+        { char sd[1200]; snprintf(sd, sizeof sd, "%s/shots", g_docs); mkdir(sd, 0755); setenv("WT_SHOT_DIR", sd, 0); }   /* [witchtime] test pictures (frame_generation_shot) */
     }
     mkdirs("config"); mkdirs("build/run"); mkdirs("build/userdata"); mkdirs("romfs");
     {   char log[1200], prev[1200];

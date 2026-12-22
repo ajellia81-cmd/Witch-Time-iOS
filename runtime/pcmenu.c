@@ -140,6 +140,7 @@ static const char *const k_kr_rows[][3] = {
     {"frame_time_overlay", "성능 표시", "오른쪽 위에 최근 1초의 프레임 레이트와 프레임 시간을 보여줘요."},
     {"volume", "볼륨", "게임 소리 크기예요. 100%가 게임 원래 크기이고, 그 이상은 큰 소리가 찢어질 수 있어요."},
     {"language", "언어", "게임 언어예요. 자동은 아이폰 언어를 따라가요. 다음 실행부터 적용돼요."},
+    {"frame_generation_shot", "프레임 생성 확인 사진", "켜는 순간마다 실제 프레임과 생성 프레임을 앱 문서 폴더의 shots 안에 사진으로 저장해요(두 겹 원인 확인용). 끄면 멈춰요."},
     {"gfx_reset", "그래픽 기본값으로", "이 페이지의 그래픽 설정을 이 버전의 기본값으로 되돌려요. 한 번 더 누르면 적용돼요."},
     {"frame_generation_hud", "프레임 생성 HUD", "켬: 생성 프레임에도 HUD 없는 그림을 같이 넣어서, 생성된 그림에서도 체력바, 콤보 수, 안내 버튼이 선명해요. 끔: 완성된 화면만 써요(HUD가 번질 수 있어요). HUD가 깜빡이면 끄세요."},
     {"effects", "이펙트", "게임: 콘솔과 같이 모든 이펙트와 파티클을 보여줘요. 줄임: 싸움 중 플레이어와 무기의 잔상과 반짝임을 숨기고, 적의 공격, 피격 번쩍임, 피는 그대로 둬요."},
@@ -274,6 +275,8 @@ static const Row k_rows[] = {
     {"language", "Language", "The game's language. Auto follows your system display language. Applies at the next start.", "WT_LANGUAGE", "auto", A_RESTART, 0,
      {"auto", "en-US", "fr", "de", "it", "es", "ja", "ko", "zh-Hans", "zh-Hant", "ru"},
      {"Auto", "English", "French", "German", "Italian", "Spanish", "Japanese", "Korean", "Chinese (Simp.)", "Chinese (Trad.)", "Russian"}},
+    {"frame_generation_shot", "Save frame generation pictures", "Each time this turns On, saves the real frame and the generated frame as pictures to the shots folder in the app's Documents (to find the double image). Off stops it.", NULL, "off", A_LIVE, 0,
+     {"off", "on"}, {"Off", "On"}},
     {"gfx_reset", "Reset graphics to defaults", "Every graphics setting on this page as this version starts it. A asks once more first.", NULL, "reset", A_GFX_RESET, 0,
      {"reset"}, {"Reset"}},
 #ifdef WT_IOS

@@ -448,7 +448,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
 #ifdef WT_IOS
     /* [witchtime] iOS: the console's own picture (docked), at the screen's pixels and 120 fps (the ini written above) */
     o->scale = gfx_screen_scale(); o->window_mode = 2; o->frame_rate = 60; o->bc7_textures = 0; o->hdr = 1;
-    o->frame_gen_on = 0; o->frame_gen_kind = 3;      /* the game's own 60 first; on: Motion Warp (nvn_vk_fg.c, #437) makes 60 between them on the 120 Hz screen */
+    o->frame_gen_on = 0; o->frame_gen_kind = 3; o->fg_shot = 0;      /* the game's own 60 first; on: Motion Warp (nvn_vk_fg.c, #437) makes 60 between them on the 120 Hz screen */
     o->aniso = 0; o->texture_lod_bias = 0.0f;      /* the game's own filtering, as on the console */
     o->aspect_ratio = -1.0f; o->hud_centre = 1;      /* the phone's shape (more at the sides), the HUD in the middle 16:9 */
     o->upscaler = upscaler_of("taa_quality");      /* [witchtime] the built-in TAA at the 1.5x quality size (nvn_vk_fsr.c, #439) */
@@ -493,6 +493,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "shader_wait")) o->shader_skip = !_stricmp(val, "skip");
         else if (!_stricmp(key, "latency")) g_gfx_latency = !_stricmp(val, "lowest") ? 2 : !_stricmp(val, "low") ? 1 : 0;      /* track L1 (display.c latency_mode) */
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
+        else if (!_stricmp(key, "frame_generation_shot")) o->fg_shot = !_stricmp(val, "on");
         else if (!_stricmp(key, "film_grain")) o->no_film_grain = !_stricmp(val, "off");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "deband")) o->no_deband = !_stricmp(val, "off");      /* [witchtime] from Moon River #75 */
         else if (!_stricmp(key, "effects")) o->effects_reduced = !_stricmp(val, "reduced");      /* [witchtime] issue 434 */

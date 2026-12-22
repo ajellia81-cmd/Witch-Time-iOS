@@ -683,18 +683,19 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
     if (need_blit) fg_blit(FW.out16.vt, out);
-    {   /* TEST ONLY: WT_FG_WARP_SHOT=<frame>: saves real frame and Motion Warp N+0.5 output as BMP pair in WT_SHOT_DIR */
-        static int wshot = -2;
-        if (wshot == -2) { const char *e = getenv("WT_FG_WARP_SHOT"); wshot = e ? atoi(e) : -1; }
-        if (wshot > 0 && F.frame >= wshot) {
-            char path[300]; const char *dir = getenv("WT_SHOT_DIR");
-            snprintf(path, sizeof path, "%s%swarp_real_%lld.bmp", dir ? dir : "", dir ? "/" : "", (long long)F.frame); save_bmp_vk(path, vt);
-            fg_copy(vt, G.hud.vt); fg_copy(out, vt);
-            snprintf(path, sizeof path, "%s%swarp_gen_%lld.bmp", dir ? dir : "", dir ? "/" : "", (long long)F.frame); save_bmp_vk(path, vt);
-            fg_copy(G.hud.vt, vt);
-            printf("nvn_vk_fg: TEST: Motion Warp real and generated frames saved at F.frame %lld\n", (long long)F.frame);
-            wshot = -1;
+    {   /* frame_generation_shot = on (panel): each time it turns on, the real frame and the Motion Warp picture are saved as BMP
+         * pairs in WT_SHOT_DIR (the app's Documents/shots on iOS). Nothing is copied over the frame on the screen. */
+        static int shot_was_on = 0, shot_n = 0;
+        int on = gfx_options()->fg_shot;
+        if (on && !shot_was_on) {
+            const char *dir = getenv("WT_SHOT_DIR");
+            char path[300];
+            snprintf(path, sizeof path, "%s%swarp_real_%03d.bmp", dir ? dir : "", dir ? "/" : "", shot_n); save_bmp_vk(path, vt);
+            snprintf(path, sizeof path, "%s%swarp_gen_%03d.bmp", dir ? dir : "", dir ? "/" : "", shot_n); save_bmp_vk(path, dst_vt);
+            printf("nvn_vk_fg: frame generation pictures saved (%d): real %dx%d, generated %dx%d\n", shot_n, vt->w, vt->h, dst_vt->w, dst_vt->h);
+            shot_n++;
         }
+        shot_was_on = on;
     }
     return 1;
 }
