@@ -528,6 +528,10 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
 #ifdef WT_IOS
     /* [witchtime] iOS: only the upscalers that run here (FSR 1 and TAA, 21 .. 30) and Motion Warp; a value left in the file is not kept */
     if (!(o->upscaler == 0 || (o->upscaler >= 21 && o->upscaler <= 30))) o->upscaler = upscaler_of("taa_quality");
+    /* the output is the iPhone's own pixels (2868x1320 = the screen's height / 900 of the game's 16:9 picture): the upscaler
+     * makes that from the render size (TAA quality: 2/3 of it). The panel has no row for it here, so a value in the file
+     * (1.0 from an older file) does not keep it at the game's 900 lines */
+    o->scale = gfx_screen_scale();
     o->frame_gen_kind = 3;
 #endif
     if (getenv("WT_UPSCALER")) o->upscaler = upscaler_of(getenv("WT_UPSCALER"));      /* [witchtime] issue 118 */
