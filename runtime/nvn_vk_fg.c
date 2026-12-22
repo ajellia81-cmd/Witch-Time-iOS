@@ -716,7 +716,7 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
     struct { uint32_t dim[4], tdim[4]; float par[4]; } u = {
         {(uint32_t)vt->w, (uint32_t)vt->h, (uint32_t)FW.nw, (uint32_t)FW.nh},
         {(uint32_t)FW.tw, (uint32_t)FW.th, (fg_hud_on() ? 1u : 0u) | (srgb_enc ? 2u : 0u) | (is_srgb ? 4u : 0u), 0u},
-        {0.5f, 1.0f / (float)vt->w, 1.0f / (float)vt->h, 0.0f},
+        {0.25f, 1.0f / (float)vt->w, 1.0f / (float)vt->h, 0.0f},   /* test: half the step (was 0.5) for the ghosting check */
     };
     uint32_t off = fgw_ubo(&u, sizeof u);
     VkDescriptorImageInfo ii[7] = {
