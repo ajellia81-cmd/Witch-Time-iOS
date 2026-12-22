@@ -956,6 +956,8 @@ int main(int argc, char *argv[]) {
         }
     }
     {   /* [witchtime] once: frame generation starts off (an old file may have it on, and the panel had no row to turn it off) */
+        char ip[1200], mp[1200]; FILE *m;
+        snprintf(ip, sizeof ip, "%s/config/graphics.ini", g_docs);
         snprintf(mp, sizeof mp, "%s/config/.fg_off_v7", g_docs);
         m = fopen(mp, "r");
         if (m) fclose(m);
