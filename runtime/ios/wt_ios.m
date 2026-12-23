@@ -66,9 +66,11 @@ __attribute__((constructor)) static void reserve_guest_space(void) { plat_guest_
 int ios_hold(void) { return g_hold; }
 void ios_render_parked(int on) { g_parked = on; }
 
+static void touch_release_all(void);                      /* below: the touch buttons let go (the touch-up can be lost when iOS takes the app) */
 static void app_hold(const char *why) {                   /* main thread */
     if (g_hold) return;
     g_hold = 1;
+    touch_release_all();                                  /* a held touch button (the D-pad in a menu) stayed down when the guide took the app's touches */
     printf("ios: the app is %s: the game is held, nothing is drawn, the sound stops\n", why);
     {   long long a, b;                                 /* (as SMO-iOS) the first start's shaders: the game's sound is left
                                                          * alone (held at its first frame, silent), so that iOS's audio session
