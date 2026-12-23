@@ -40,10 +40,20 @@ typedef struct {
  * n ms, all together. 60 gives that report's figures: 667 buffers in 10 s instead of 937, an underrun every 4 buffers. */
 static int step_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("WT_AUDIO_STEP_MS"); v = e ? atoi(e) : 0; } return v; }
 
+#ifdef WT_IOS
+static volatile int g_audio_held;                 /* iOS: the app is away; the callback gives silence (pausing alone did not stop the sound) */
+#endif
 static void SDLCALL pull(void *user, SDL_AudioStream *stream, int need, int total) {
     (void)total;
     WaveOut *w = user;
     int done = 0, step = step_ms();
+#ifdef WT_IOS
+    if (g_audio_held) {
+        static const uint8_t zero[4096];
+        while (need > 0) { int n = need < (int)sizeof zero ? need : (int)sizeof zero; SDL_PutAudioStreamData(stream, zero, n); need -= n; }
+        return;
+    }
+#endif
     SDL_LockMutex(w->lock);
     while (need > 0 && w->head != w->tail) {
         WAVEHDR *h = w->queue[w->head % 256];
@@ -77,7 +87,6 @@ bool plat_audio_init(void) {                      /* also nnpad_sdl.c hos_sdl_in
 /* [witchtime] iOS: every open output, so the host can stop them all while the app is away and start them again
  * (runtime/ios/wt_ios.m; iOS takes the audio session from an app in the background) */
 static WaveOut *g_open_out[16];
-static volatile int g_audio_held;
 static void out_track(WaveOut *w, int add) {
     for (int i = 0; i < 16; i++) if (add ? !g_open_out[i] : g_open_out[i] == w) { g_open_out[i] = add ? w : NULL; return; }
 }

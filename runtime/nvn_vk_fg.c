@@ -715,7 +715,7 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     struct { uint32_t dim[4], tdim[4]; float par[4]; } u = {
         {(uint32_t)vt->w, (uint32_t)vt->h, (uint32_t)FW.nw, (uint32_t)FW.nh},
-        {(uint32_t)FW.tw, (uint32_t)FW.th, (fg_hud_on() ? 1u : 0u) | (srgb_enc ? 2u : 0u) | (is_srgb ? 4u : 0u), 0u},
+        {(uint32_t)FW.tw, (uint32_t)FW.th, (fg_hud_on() ? 1u : 0u) | ((srgb_enc && !is_srgb) ? 2u : 0u) | (is_srgb ? 4u : 0u)   /* TEST: an sRGB input is already encoded: no second encode (washed-out picture) */, 0u},
         {0.5f, 1.0f / (float)vt->w, 1.0f / (float)vt->h, 0.0f},
     };
     uint32_t off = fgw_ubo(&u, sizeof u);
