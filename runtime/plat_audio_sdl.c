@@ -108,6 +108,9 @@ MMRESULT waveOutOpen(HWAVEOUT *out, UINT dev, const WAVEFORMATEX *f, DWORD_PTR c
     else
 #endif
     SDL_ResumeAudioStreamDevice(w->stream);           /* waveOutOpen plays at once (SDL opens paused) */
+#ifdef WT_IOS
+    if (g_audio_held) SDL_PauseAudioStreamDevice(w->stream);      /* the app went away between the check above and the resume: pause again */
+#endif
     printf("nn::audio: SDL audio %s, %d Hz, %d channels\n", SDL_GetCurrentAudioDriver(), spec.freq, spec.channels);
     *out = (HWAVEOUT)w;
     return MMSYSERR_NOERROR;
