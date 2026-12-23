@@ -446,6 +446,8 @@ static const char k_warp_main[] =
     "void main() {\n"
     "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n  if (p.x >= int(u.dim.x) || p.y >= int(u.dim.y)) return;\n"
     "  vec4 fin = texelFetch(t_final, p, 0);\n  uint fl = u.tdim.z;\n"
+    "  if ((fl & 24u) != 0u) {\n    vec3 dc = (fl & 8u) != 0u ? fin.rgb : texelFetch(t_hudless, p, 0).rgb;\n"
+    "    if ((fl & 2u) != 0u) dc = lin2srgb(dc);\n    imageStore(u_out, p, vec4(dc, 1.0));\n    return;\n  }\n"
     "  if ((fl & 1u) != 0u) {\n"
     "    vec4 hl = texelFetch(t_hudless, p, 0);\n"
     "    vec3 df = (fl & 4u) != 0u ? abs(lin2srgb(fin.rgb) - lin2srgb(hl.rgb)) : abs(fin.rgb - hl.rgb);\n"
@@ -691,31 +693,12 @@ static int fgw_save_picture(const char *path, VkImageView view, int w, int h) {
     vkDestroyBuffer(V.device, buf, NULL); vmem_free(bm);
     return 1;
 }
-static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
-    {   /* [witchtime] diagnostics for frame_generation_shot: the first few runs with the switch on, and why a run returns early */
-        static int dbg_n = 0;
-        if (gfx_fg_shot() && dbg_n++ < 8)
-            printf("nvn_vk_fg: shot switch on: warp run (ok %d, reset %d, prep %lld, scene %lld, nearest %d, tiles %d, votes %d)\n",
-                   FW.ok, reset, (long long)FW.prep, (long long)G.scene_frame, FW.nearest.vt != NULL, FW.tiles.vt != NULL, FW.votes.vt != NULL);
-    }
-    if (FW.ok != 1 || FW.prep != G.scene_frame || !FW.nearest.vt || !FW.tiles.vt || !FW.votes.vt) return 0;
-    if (reset || FW.reset) { fg_copy(vt, out); return 1; }
-    int is_srgb = fsr_unorm_of(vt->fmt) != 0, srgb_enc = 0, need_blit = 0;
-    VkImageView dst_view; VTex *dst_vt;
-    if (G.out_u) { dst_view = G.out_u; dst_vt = out; srgb_enc = 1; }
-    else if (fmt_supported(out->fmt, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) { dst_view = G.out.lvl[0]; dst_vt = out; }
-    else { fgw_img_ensure(&FW.out16, VK_FORMAT_R16G16B16A16_SFLOAT, out->w, out->h); dst_view = FW.out16.lvl[0]; dst_vt = FW.out16.vt; need_blit = 1; }
-    EView e;
-    eview_of(t, vt, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
-    VkImageView bview = vt_view(vt, &e, DIM_2D, 0);
-    vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    vt_layout(dst_vt, VK_IMAGE_LAYOUT_GENERAL);
-    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+/* [witchtime] one Motion Warp pass into dst_view; flags as tdim.z (bit 0 HUD, bit 1 encode, bit 2 sRGB input,
+ * bit 3 / 4 = the diagnosis pictures: the real frame alone / the HUD-less copy alone) */
+static void fgw_warp_pass(VkImageView bview, VkImageView dst_view, VTex *vt, uint32_t flags) {
     struct { uint32_t dim[4], tdim[4]; float par[4]; } u = {
         {(uint32_t)vt->w, (uint32_t)vt->h, (uint32_t)FW.nw, (uint32_t)FW.nh},
-        {(uint32_t)FW.tw, (uint32_t)FW.th, (fg_hud_on() ? 1u : 0u) | ((srgb_enc && !is_srgb) ? 2u : 0u) | (is_srgb ? 4u : 0u)   /* TEST: an sRGB input is already encoded: no second encode (washed-out picture) */, 0u},
+        {(uint32_t)FW.tw, (uint32_t)FW.th, flags, 0u},
         {0.5f, 1.0f / (float)vt->w, 1.0f / (float)vt->h, 0.0f},
     };
     uint32_t off = fgw_ubo(&u, sizeof u);
@@ -738,6 +721,31 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
     vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, FW.p_warp);
     vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, FW.pl_warp, 0, 8, wr);
     vkCmdDispatch(R.cmd, (uint32_t)(vt->w + 7) / 8, (uint32_t)(vt->h + 7) / 8, 1);
+}
+static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
+    {   /* [witchtime] diagnostics for frame_generation_shot: the first few runs with the switch on, and why a run returns early */
+        static int dbg_n = 0;
+        if (gfx_fg_shot() && dbg_n++ < 8)
+            printf("nvn_vk_fg: shot switch on: warp run (ok %d, reset %d, prep %lld, scene %lld, nearest %d, tiles %d, votes %d)\n",
+                   FW.ok, reset, (long long)FW.prep, (long long)G.scene_frame, FW.nearest.vt != NULL, FW.tiles.vt != NULL, FW.votes.vt != NULL);
+    }
+    if (FW.ok != 1 || FW.prep != G.scene_frame || !FW.nearest.vt || !FW.tiles.vt || !FW.votes.vt) return 0;
+    if (reset || FW.reset) { fg_copy(vt, out); return 1; }
+    int is_srgb = fsr_unorm_of(vt->fmt) != 0, srgb_enc = 0, need_blit = 0;
+    VkImageView dst_view; VTex *dst_vt;
+    if (G.out_u) { dst_view = G.out_u; dst_vt = out; srgb_enc = 1; }
+    else if (fmt_supported(out->fmt, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) { dst_view = G.out.lvl[0]; dst_vt = out; }
+    else { fgw_img_ensure(&FW.out16, VK_FORMAT_R16G16B16A16_SFLOAT, out->w, out->h); dst_view = FW.out16.lvl[0]; dst_vt = FW.out16.vt; need_blit = 1; }
+    EView e;
+    eview_of(t, vt, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
+    VkImageView bview = vt_view(vt, &e, DIM_2D, 0);
+    vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vt_layout(dst_vt, VK_IMAGE_LAYOUT_GENERAL);
+    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    uint32_t base_fl = (fg_hud_on() ? 1u : 0u) | ((srgb_enc && !is_srgb) ? 2u : 0u) | (is_srgb ? 4u : 0u);   /* TEST: an sRGB input is already encoded: no second encode (washed-out picture) */
+    fgw_warp_pass(bview, dst_view, vt, base_fl);
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
     if (need_blit) fg_blit(FW.out16.vt, out);
@@ -750,6 +758,19 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
             char path[300];
             snprintf(path, sizeof path, "%s%swarp_real_%03d.bmp", dir ? dir : "", dir ? "/" : "", shot_n); save_bmp_vk(path, vt);
             snprintf(path, sizeof path, "%s%swarp_gen_%03d.bmp", dir ? dir : "", dir ? "/" : "", shot_n); if (dst_vt->fmt == VK_FORMAT_R8G8B8A8_UNORM) fgw_save_picture(path, dst_view, dst_vt->w, dst_vt->h); else printf("nvn_vk_fg: %s not saved: the picture format %d is not R8G8B8A8_UNORM\n", path, (int)dst_vt->fmt);
+            {   /* the diagnosis: the warp with its source changed. warp_fin = the real frame alone (the same path as warp_real);
+                 * warp_hl = the HUD-less copy alone. Compare with warp_gen: where the double image comes from. */
+                static const uint32_t extra[2] = {8u, 16u};
+                static const char *const nm[2] = {"warp_fin", "warp_hl"};
+                for (int k = 0; k < 2; k++) {
+                    fgw_warp_pass(bview, dst_view, vt, base_fl | extra[k]);
+                    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
+                    snprintf(path, sizeof path, "%s%s%s_%03d.bmp", dir ? dir : "", dir ? "/" : "", nm[k], shot_n);
+                    if (dst_vt->fmt == VK_FORMAT_R8G8B8A8_UNORM) fgw_save_picture(path, dst_view, dst_vt->w, dst_vt->h); else printf("nvn_vk_fg: %s not saved: the picture format %d is not R8G8B8A8_UNORM\n", path, (int)dst_vt->fmt);
+                }
+                fgw_warp_pass(bview, dst_view, vt, base_fl);      /* the normal warp goes back into the frame */
+                fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
+            }
             printf("nvn_vk_fg: frame generation pictures saved (%d): real %dx%d, generated %dx%d\n", shot_n, vt->w, vt->h, dst_vt->w, dst_vt->h);
             shot_n++;
         }
