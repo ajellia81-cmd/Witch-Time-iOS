@@ -886,7 +886,7 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
     VTex *out = G.out.vt;
     int reset = G.last != F.frame - 1 || G.scene_reset, ok;
     cmd_begin();
-    if (G.hud_frame != F.frame - 1) fg_copy(vt, G.hud.vt);      /* no second draw into the window texture in this frame: nothing lay over the scene */
+    fg_copy(vt, G.hud.vt);      /* TEST: always the same frame's picture as the final one (ghosting check); was: only without a second draw */
     {   /* TEST ONLY: WT_FG_HUDSHOT=<frame>: that frame and its picture without the HUD as two BMP files in WT_SHOT_DIR. The
          * screenshot reads the game's own textures only, so the second goes through the window texture: that one frame is
          * shown without its HUD. */
