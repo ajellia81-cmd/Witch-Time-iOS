@@ -767,10 +767,12 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
                     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
                     snprintf(path, sizeof path, "%s%s%s_%03d.bmp", dir ? dir : "", dir ? "/" : "", nm[k], shot_n);
                     if (dst_vt->fmt == VK_FORMAT_R8G8B8A8_UNORM) fgw_save_picture(path, dst_view, dst_vt->w, dst_vt->h); else printf("nvn_vk_fg: %s not saved: the picture format %d is not R8G8B8A8_UNORM\n", path, (int)dst_vt->fmt);
+                    cmd_begin();                  /* fgw_save_picture ends by submitting and waiting: the frame's command buffer is begun again */
                 }
                 fgw_warp_pass(bview, dst_view, vt, base_fl);      /* the normal warp goes back into the frame */
                 fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
             }
+            cmd_begin();                  /* the warp_gen save submitted the frame's command buffer: begin it again for the diagnosis passes */
             printf("nvn_vk_fg: frame generation pictures saved (%d): real %dx%d, generated %dx%d\n", shot_n, vt->w, vt->h, dst_vt->w, dst_vt->h);
             shot_n++;
         }
