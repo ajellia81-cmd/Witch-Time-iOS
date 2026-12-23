@@ -391,9 +391,11 @@ static void vpad_detach(void) {                           /* so that a real cont
     SDL_DetachVirtualJoystick(g_vid);
     g_vjoy = NULL; g_vid = 0;
 }
+static void send_button(TButton *b, int down);            /* below */
 static void touch_release_all(void) {
     for (int i = 0; i < NBTN; i++) {
         if (g_btn[i].down && g_btn[i].button == MENU_KEY) display_ios_key(SDL_SCANCODE_F1, 0);
+        if (g_btn[i].down && g_btn[i].button != MENU_KEY) send_button(&g_btn[i], 0);      /* the virtual pad gets the release too (A stayed held before) */
         g_btn[i].down = 0; g_btn[i].finger = 0;
     }
     g_move.on = g_look.on = 0;
