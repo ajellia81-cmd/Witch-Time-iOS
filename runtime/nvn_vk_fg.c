@@ -598,7 +598,16 @@ static struct {
 } DG;
 static LONG64 dg_qpf(void) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); return fq.QuadPart; }
 static double dg_secs(void) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); return (double)(tk() - DG.t0) / (double)fq.QuadPart; }
-static float dg_scale(void) { static const float m[4] = {0.5f, 0.5f, 0.0f, 0.5f}; return m[DG.phase]; }
+static int g_fg_late;                               /* [witchtime] this frame came late: its vectors span more time, the picture is not pushed on */
+static float dg_scale(void) { static const float m[4] = {0.5f, 0.5f, 0.0f, 0.5f}; return g_fg_late && !DG.phase ? 0.0f : m[DG.phase]; }
+static void fg_pace(void) {                         /* once a generated picture: the time since the last one against the usual */
+    static LONG64 last; static double usual; static int late, total;
+    LONG64 now = tk(); double ms = last ? (double)(now - last) * 1000.0 / (double)dg_qpf() : 0.0; last = now;
+    g_fg_late = usual > 0.0 && ms > usual * 1.4;
+    if (ms > 0.0 && ms < 200.0) usual = usual > 0.0 ? usual * 0.9 + (ms < usual * 2.0 ? ms : usual * 2.0) * 0.1 : ms;
+    late += g_fg_late;
+    if (++total == 600) { printf("nvn_vk_fg: %d of the last 600 frames came late (usual %.1f ms): shown without motion\n", late, usual); late = total = 0; }
+}
 static void dg_update(void) {                       /* once a generated picture, before its passes are recorded or run */
     int on = gfx_fg_shot();
     if (on && !DG.on) { DG.state = 1; DG.t0 = tk(); DG.phase = 0; DG.n = 0; printf("nvn_vk_fg: diag: switch on, capture in 5 s\n"); }
@@ -829,7 +838,7 @@ static void fg_scene(VTex *vd, int w, int h, int reset, const double mm[16], dou
     G.cam_aspect = m[16] > 0.0f && m[21] > 0.0f ? m[21] / m[16] : (h > 0 ? (float)w / (float)h : 16.0f / 9.0f);
     G.jitter[0] = F.k.jitterOffset[0]; G.jitter[1] = F.k.jitterOffset[1];
     if (fg_mode() == FG_FSR) fga_prepare(vd, w, h, reset);
-    else if (fg_mode() == FG_WARP) { dg_update(); fgw_prepare(vd, w, h, reset); }
+    else if (fg_mode() == FG_WARP) { fg_pace(); dg_update(); fgw_prepare(vd, w, h, reset); }
 }
 /* the timer thread: at G.due it posts the present of the kept real frame to the render thread */
 static DWORD WINAPI fg_timer(LPVOID arg) {

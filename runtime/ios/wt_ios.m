@@ -28,6 +28,7 @@
  *   - The heat state and memory warnings go to the log, Documents/log.txt (the run before: log.prev.txt).
  */
 #import <UIKit/UIKit.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <QuartzCore/QuartzCore.h>
 #import <BackgroundTasks/BackgroundTasks.h>
 #include <objc/message.h>
@@ -485,6 +486,7 @@ static int touch_event(const SDL_TouchFingerEvent *t, Uint32 type) {
     vpad_attach();
     float W = (float)g_touch_view.bounds.size.width, H = (float)g_touch_view.bounds.size.height, x = t->x * W, y = t->y * H;
     if (type == SDL_EVENT_FINGER_DOWN) {
+        for (int i = 0; i < NBTN; i++) if (g_btn[i].down && g_btn[i].finger == t->fingerID) { g_btn[i].down = 0; send_button(&g_btn[i], 0); }      /* [witchtime] its release never came */
         TButton *hit = NULL;
         for (int i = 0; i < NBTN && !hit; i++) {
             float dx = x - bx(&g_btn[i], W), dy = y - by(&g_btn[i], H), r = g_btn[i].r + 8;     /* a little larger than drawn: fingers are wide */
@@ -508,6 +510,32 @@ static int touch_event(const SDL_TouchFingerEvent *t, Uint32 type) {
     [g_touch_view setNeedsDisplay];
     return 1;
 }
+
+/* [witchtime] what UIKit itself says about the fingers: a release can get lost on the way to SDL's events (the D-pad stayed
+ * held in the menu after quick taps). Once no finger is on the screen, anything still held shortly after is let go. */
+@interface WTAllUp : UIGestureRecognizer
+@end
+@implementation WTAllUp { unsigned _gen; }
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)g { (void)g; return NO; }
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)g { (void)g; return NO; }
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { (void)touches; (void)event; _gen++; }
+- (void)check:(UIEvent *)event {
+    for (UITouch *t in event.allTouches) if (t.phase != UITouchPhaseEnded && t.phase != UITouchPhaseCancelled) return;
+    unsigned gen = ++_gen;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{      /* SDL's own release comes first */
+        if (gen != self->_gen) return;
+        int held = g_move.on || g_look.on;
+        for (int i = 0; i < NBTN; i++) if (g_btn[i].down) { held = 1; printf("ios: touch: %s was still held with no finger on the screen: released\n", g_btn[i].label); }
+        if (!held) return;
+        touch_release_all();
+        send_stick(&g_move, SDL_GAMEPAD_AXIS_LEFTX);
+        send_stick(&g_look, SDL_GAMEPAD_AXIS_RIGHTX);
+        [g_touch_view setNeedsDisplay];
+    });
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { (void)touches; [self check:event]; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { (void)touches; [self check:event]; }
+@end
 
 /* ---------------------------------------------------------------- the shaders' progress line
  * At its first start the game makes several thousand shaders (ExecStartupShader) behind a black screen, minutes on an
@@ -719,6 +747,9 @@ void ios_window_made(SDL_Window *w) {                    /* the program's first 
         g_touch_view.contentMode = UIViewContentModeRedraw;
         g_touch_view.hidden = YES;
         [root addSubview:g_touch_view];
+        WTAllUp *up = [[WTAllUp alloc] initWithTarget:nil action:NULL];      /* watches only: SDL's touches go on as before */
+        up.cancelsTouchesInView = NO; up.delaysTouchesBegan = NO; up.delaysTouchesEnded = NO;
+        [uw addGestureRecognizer:up];                       /* on the window: the views under it can be changed */
         prep_label_make(root);
     }
     touch_update_shown();
