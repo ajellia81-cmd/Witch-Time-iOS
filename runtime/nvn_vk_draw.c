@@ -7895,6 +7895,17 @@ static struct { int on, suboptimal, fight, gen; VkSwapchainKHR sc; uint32_t inde
 static int g_pend_recreate;
 static volatile LONG64 g_gap_prev, g_gap_max, g_wd_beat;
 static void fg_arm(void); static VTex *fg_make(Tex *t, VTex *vt, LONG64 now); static int fg_extrapolate(void);      /* nvn_vk_fg.c */
+static int g_dg_plog;                             /* [witchtime] diagnosis (nvn_vk_fg.c): that many presents are logged */
+static void dg_present(const char *what, LONG64 before, int res) {
+    if (g_dg_plog <= 0) return;
+    g_dg_plog--;
+    static LONG64 prev;
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    LONG64 t = tk();
+    printf("nvn_vk_fg: diag: present %s: %.2f ms after the last, call %.2f ms, result %d\n", what,
+           prev ? (double)(before - prev) * 1000.0 / (double)fq.QuadPart : 0.0, (double)(t - before) * 1000.0 / (double)fq.QuadPart, res);
+    prev = before;
+}
 static void present_flush_one(int k) {
     if (!g_pend[k].on) return;
     g_pend[k].on = 0;
@@ -7904,6 +7915,7 @@ static void present_flush_one(int k) {
     pr.waitSemaphoreCount = 1; pr.pWaitSemaphores = &g_pend[k].rend; pr.swapchainCount = 1; pr.pSwapchains = &g_pend[k].sc; pr.pImageIndices = &g_pend[k].index;
     LONG64 qp0 = tk();
     VkResult r = vkQueuePresentKHR(V.queue, &pr);
+    dg_present(k ? "second (kept)" : g_pend[0].gen ? "first (kept, a second follows)" : "kept", qp0, (int)r);
     if (!k) {
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
         display_present_time_ms((double)(tk() - qp0) * 1000.0 / (double)fq.QuadPart);
@@ -8394,6 +8406,7 @@ swap: ;
         } else {
         LONG64 qp0 = tk();
         r = vkQueuePresentKHR(V.queue, &pr);
+        dg_present(!gen ? "immediate, no generated" : is_real ? "immediate real" : "immediate generated", qp0, (int)r);
         if (!progress) {
             LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
             display_present_time_ms((double)(tk() - qp0) * 1000.0 / (double)fq.QuadPart);
