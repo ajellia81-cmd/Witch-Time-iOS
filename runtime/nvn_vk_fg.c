@@ -75,9 +75,7 @@ static void fg_draw(VStage *fs) {
     if (!gfx_options()->frame_gen || !c || F.ran != F.frame || !wintex_is(c) || c->dead || !c->vk) return;      /* (F.ran: fsr_run ran in this frame, so it has a scene) */
     if (G.win_frame != F.frame || G.win != c) { G.win_frame = F.frame; G.win = c; G.win_draws = 0; }
     if (log < 0) { const char *e = getenv("WT_FG_HUDLOG"); log = e ? atoi(e) : 0; }      /* TEST: the draws into the window texture of that many scene frames */
-    static int log_frames = 0;                     /* (the draws of the first 3 scene frames only: which passes write the window texture after the HUD-less copy) */
-    if (G.win_draws == 0 && log > 0) log_frames++;
-    if (log > 0 && G.win_draws < 16 && log_frames <= 3) { printf("nvn_vk_fg: hudlog: frame %lld, draw %d into the window texture: fragment stage %u (%d samplers)\n", (long long)F.frame, G.win_draws, fs ? fs->id : 0u, fs ? fs->nsmp : 0); if (G.win_draws == 5) log--; }
+    if (log > 0 && G.win_draws < 6) { printf("nvn_vk_fg: hudlog: frame %lld, draw %d into the window texture: fragment stage %u (%d samplers)\n", (long long)F.frame, G.win_draws, fs ? fs->id : 0u, fs ? fs->nsmp : 0); if (G.win_draws == 5) log--; }
     if (G.win_draws++ != 1) return;
     VTex *vt = c->vk;
     if (!G.hud.vt || G.w != vt->w || G.h != vt->h || G.fmt != vt->fmt || vt->samples != 1) return;      /* (made by fg_make, for the window texture's size) */
@@ -746,7 +744,7 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
     vt_layout(dst_vt, VK_IMAGE_LAYOUT_GENERAL);
     fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    uint32_t base_fl = (fg_hud_on() ? 1u : 0u) | ((srgb_enc && !is_srgb) ? 2u : 0u) | (is_srgb ? 4u : 0u);   /* TEST: an sRGB input is already encoded: no second encode (washed-out picture) */
+    uint32_t base_fl = (fg_hud_on() ? 1u : 0u) | (srgb_enc ? 2u : 0u) | (is_srgb ? 4u : 0u);
     fgw_warp_pass(bview, dst_view, vt, base_fl);
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
@@ -912,7 +910,7 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
     VTex *out = G.out.vt;
     int reset = G.last != F.frame - 1 || G.scene_reset, ok;
     cmd_begin();
-    fg_copy(vt, G.hud.vt);      /* TEST: always the same frame's picture as the final one (ghosting check); was: only without a second draw */
+    if (G.hud_frame != F.frame - 1) fg_copy(vt, G.hud.vt);      /* no second draw into the window texture in this frame: nothing lay over the scene */
     {   /* TEST ONLY: WT_FG_HUDSHOT=<frame>: that frame and its picture without the HUD as two BMP files in WT_SHOT_DIR. The
          * screenshot reads the game's own textures only, so the second goes through the window texture: that one frame is
          * shown without its HUD. */
