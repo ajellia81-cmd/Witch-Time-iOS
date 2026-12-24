@@ -780,7 +780,8 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
                G.hud_frame == F.frame - 1 ? "copied at the HUD" : "whole frame", reset, (double)G.jitter[0], (double)G.jitter[1],
                (double)G.half * 1000.0 / (double)dg_qpf(), vt->w, vt->h, (int)vt->fmt, G.scene_w, G.scene_h, base_fl);
         dg_grab(vt, "final", DG.n); dg_grab(G.hud.vt, "hud", DG.n); dg_grab(out, "gen", DG.n);
-        dg_grab(FW.nearest.vt, "near", DG.n); dg_grab(F.img[FI_MV].vt, "mv", DG.n);
+        dg_grab(FW.nearest.vt, "near", DG.n);
+        if (DG.n == 1) dg_grab(F.img[FI_MV].vt, "mv", DG.n);      /* the full-size vectors once: the file stays small enough to send */
         g_dg_plog = 24;
         DG.n++;
     }
