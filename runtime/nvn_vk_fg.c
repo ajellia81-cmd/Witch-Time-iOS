@@ -587,8 +587,8 @@ static void fgw_free_imgs(void) {
     FW.w = FW.h = FW.nw = FW.nh = FW.tw = FW.th = 0;
 }
 /* [witchtime] frame_generation_shot, the diagnosis (double picture): 5 s after the switch turns on, the warp's inputs and
- * output of 3 frames in a row go into one file (shots/fgdiag_NNN.bin); then 4 phases of 6 s each, the generated picture
- * marked with 1..4 squares: 1 = normal, 2 = no motion, 3 = motion reversed, 4 = half motion. The presents are logged. */
+ * output of 3 frames in a row go into one file (shots/fgdiag_NNN.bin); then 3 phases of 6 s each, the generated picture
+ * marked with 1..3 squares: 1 = normal, 2 = no motion, 3 = without the objects' own vectors (the camera's only). The presents are logged. */
 #define DG_FRAMES 3
 #define DG_MAX 16
 static struct {
@@ -598,17 +598,17 @@ static struct {
 } DG;
 static LONG64 dg_qpf(void) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); return fq.QuadPart; }
 static double dg_secs(void) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); return (double)(tk() - DG.t0) / (double)fq.QuadPart; }
-static float dg_scale(void) { static const float m[5] = {0.5f, 0.5f, 0.0f, -0.5f, 0.25f}; return m[DG.phase]; }
+static float dg_scale(void) { static const float m[4] = {0.5f, 0.5f, 0.0f, 0.5f}; return m[DG.phase]; }
 static void dg_update(void) {                       /* once a generated picture, before its passes are recorded or run */
     int on = gfx_fg_shot();
     if (on && !DG.on) { DG.state = 1; DG.t0 = tk(); DG.phase = 0; DG.n = 0; printf("nvn_vk_fg: diag: switch on, capture in 5 s\n"); }
-    if (!on) { DG.state = DG.state == 2 ? 2 : 0; DG.phase = 0; }
+    if (!on) { DG.state = DG.state == 2 ? 2 : 0; DG.phase = 0; g_dg_noobj = 0; }
     DG.on = on;
     if (DG.state == 1 && dg_secs() >= 5.0) { DG.state = 2; DG.n = 0; }
     if (DG.state == 3) {
         int ph = 1 + (int)(dg_secs() / 6.0);
-        if (ph > 4) { ph = 0; DG.state = 0; printf("nvn_vk_fg: diag: phases done, normal again\n"); }
-        if (ph != DG.phase) { DG.phase = ph; if (ph) { g_dg_plog = 24; printf("nvn_vk_fg: diag: phase %d (motion %.2f)\n", ph, (double)dg_scale()); } }
+        if (ph > 3) { ph = 0; DG.state = 0; printf("nvn_vk_fg: diag: phases done, normal again\n"); }
+        if (ph != DG.phase) { DG.phase = ph; g_dg_noobj = ph == 3; if (ph) { g_dg_plog = 24; printf("nvn_vk_fg: diag: phase %d (motion %.2f, object vectors %s)\n", ph, (double)dg_scale(), ph == 3 ? "off" : "on"); } }
     }
 }
 static int dg_bpp(VkFormat f) {
@@ -779,6 +779,9 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
                DG.n, (long long)F.frame, (long long)G.scene_frame, (long long)G.hud_frame, (long long)FW.prep, G.win == t ? "is" : "IS NOT",
                G.hud_frame == F.frame - 1 ? "copied at the HUD" : "whole frame", reset, (double)G.jitter[0], (double)G.jitter[1],
                (double)G.half * 1000.0 / (double)dg_qpf(), vt->w, vt->h, (int)vt->fmt, G.scene_w, G.scene_h, base_fl);
+        printf("nvn_vk_fg: diag: frame %d: object draws %d, object pipelines %d made %d failed\n", DG.n, g_mvd_drawn, g_mvd.pipes, g_mvd.bad);
+        for (int r = 0; r < 4; r++) printf("nvn_vk_fg: diag: frame %d: row %d: view %.5f %.5f %.5f %.5f | vp %.5f %.5f %.5f %.5f\n", DG.n, r, (double)F.c3[r * 4], (double)F.c3[r * 4 + 1], (double)F.c3[r * 4 + 2], (double)F.c3[r * 4 + 3],
+               F.prev_vp[r * 4], F.prev_vp[r * 4 + 1], F.prev_vp[r * 4 + 2], F.prev_vp[r * 4 + 3]);
         dg_grab(vt, "final", DG.n); dg_grab(G.hud.vt, "hud", DG.n); dg_grab(out, "gen", DG.n);
         dg_grab(FW.nearest.vt, "near", DG.n);
         if (DG.n == 1) dg_grab(F.img[FI_MV].vt, "mv", DG.n);      /* the full-size vectors once: the file stays small enough to send */

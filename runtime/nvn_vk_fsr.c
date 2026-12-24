@@ -1425,7 +1425,8 @@ static const uint8_t *fsr_mv_last(uint64_t addr, uint32_t size, int *why) {     
  * A stage's pipeline is made by a thread of its own from the stage's first draw (40 ms each on a cold cache, measured: on the
  * render thread that was a hitch a stage); until it is ready the stage's draws keep the camera's vector.
  * WT_FSR_MV=0: no velocity pass. */
-typedef struct { uint32_t id; VkFormat dfmt; volatile LONG state; VkPipeline p; uint32_t prev; } MvPipe;      /* state: 0 free, 2 being made, 1 ready, -1 this stage has no previous position; prev: MxOut.prev_cbufs */
+typedef struct { uint32_t id; VkFormat dfmt; volatile LONG state; VkPipeline p; uint32_t prev, vlay; } MvPipe;      /* [witchtime] vlay: the vertex layout in the pipeline (a GPU without dynamic vertex input), else 0 */
+static int g_mvd_drawn, g_dg_noobj;      /* [witchtime] for nvn_vk_fg.c's diagnosis: the last pass's object draws; 1 = leave them out */      /* state: 0 free, 2 being made, 1 ready, -1 this stage has no previous position; prev: MxOut.prev_cbufs */
 typedef struct MvJob { struct MvJob *next; MvPipe *mp; uint32_t key[4], cdata_size; int code_len; uint8_t data[1]; } MvJob;      /* data: a copy of the code, then of its constants (the program may go) */
 static MvJob *g_mvj_head, **g_mvj_tail = &g_mvj_head;
 static CRITICAL_SECTION g_mvj_lock; static CONDITION_VARIABLE g_mvj_cv; static HANDLE g_mvj_thread; static volatile LONG g_mvj_quit;
@@ -1441,7 +1442,7 @@ static MvPipe g_mvp[4096];                      /* shortcut: never emptied; a se
 static VkPipelineLayout g_mv_pl; static VkDescriptorSetLayout g_mv_dl; static VkShaderModule g_mv_fs[32];
 static MvCam g_mvcam[2];                           /* the pre-pass's camera (c3) of this frame and the last, by the frame's parity */
 static struct { MvDraw *d; int n, cap, open; Tex *depth; VkImageView dview; LONG64 frame; int pipes, bad; double pipe_ms; } g_mvd;      /* pipes, bad, pipe_ms: the pipeline thread's counts, for the log */
-static int fsr_mv_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("WT_FSR_MV"); on = !(e && !atoi(e)) && D.has_vids && fmt_supported(VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT); } return on; }
+static int fsr_mv_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("WT_FSR_MV"); on = !(e && !atoi(e)) && fmt_supported(VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT); } return on; }
 
 /* the pipeline thread: one stage's velocity pipeline */
 static void fsr_mv_build(MvJob *j) {
@@ -1490,7 +1491,10 @@ static void fsr_mv_build(MvJob *j) {
     VkDynamicState dyn[9] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,
                              VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_VERTEX_INPUT_EXT};
     VkPipelineDynamicStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    ds.dynamicStateCount = 9; ds.pDynamicStates = dyn;
+    ds.dynamicStateCount = D.has_vids ? 9 : 8; ds.pDynamicStates = dyn;      /* [witchtime] the last is the vertex input */
+    VkPipelineVertexInputStateCreateInfo vi; VkVertexInputBindingDescription vib[17]; VkVertexInputAttributeDescription via[16];
+    VkPipelineVertexInputDivisorStateCreateInfoEXT vdv; VkVertexInputBindingDivisorDescriptionEXT vdd[17];
+    if (!D.has_vids) dss.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;      /* [witchtime] Metal: this stage's depth may differ from the pre-pass's in the last bits */
     VkFormat cf = VK_FORMAT_R16G16_SFLOAT;
     VkPipelineRenderingCreateInfo ren = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     ren.colorAttachmentCount = 1; ren.pColorAttachmentFormats = &cf; ren.depthAttachmentFormat = mp->dfmt;
@@ -1499,7 +1503,8 @@ static void fsr_mv_build(MvJob *j) {
     else gi.pNext = &ren;
     gi.stageCount = 2; gi.pStages = st; gi.pInputAssemblyState = &ia; gi.pViewportState = &vps;
     gi.pRasterizationState = &rs; gi.pMultisampleState = &ms; gi.pDepthStencilState = &dss; gi.pColorBlendState = &cb; gi.pDynamicState = &ds; gi.layout = g_mv_pl;
-    uint64_t mk = fnv(vh, &mp->dfmt, sizeof mp->dfmt);
+    if (!D.has_vids) { vlay_state(mp->vlay, &vi, vib, via, &vdv, vdd); gi.pVertexInputState = &vi; }
+    uint64_t mk = fnv(fnv(vh, &mp->dfmt, sizeof mp->dfmt), &mp->vlay, sizeof mp->vlay);
     LONG64 t_mk = tk();
     VkResult r = cpf_make(1, mk, &gi, &mp->p);      /* [issue 368] the game's vertex stage: the driver-fault guard */
     vkDestroyShaderModule(V.device, vm, NULL);
@@ -1524,15 +1529,15 @@ static DWORD WINAPI fsr_mv_thread(LPVOID arg) {
     }
 }
 /* the velocity pipeline of a vertex stage (render thread); NULL: none, or not made yet (asked for at the first call) */
-static MvPipe *fsr_mv_pipe(VStage *vs, VkFormat dfmt) {
+static MvPipe *fsr_mv_pipe(VStage *vs, VkFormat dfmt, uint32_t vlay) {
     MvPipe *mp = NULL;
     for (unsigned i = vs->id & 4095, n = 0; n < 4096; i = (i + 1) & 4095, n++) {
-        if (g_mvp[i].state && g_mvp[i].id == vs->id && g_mvp[i].dfmt == dfmt) return g_mvp[i].state == 1 ? &g_mvp[i] : NULL;
+        if (g_mvp[i].state && g_mvp[i].id == vs->id && g_mvp[i].dfmt == dfmt && g_mvp[i].vlay == vlay) return g_mvp[i].state == 1 ? &g_mvp[i] : NULL;
         if (!g_mvp[i].state) { mp = &g_mvp[i]; break; }
     }
     SSrc src;
     if (!mp) return NULL;                          /* (a full table: the camera's vector) */
-    mp->id = vs->id; mp->dfmt = dfmt; mp->state = -1;
+    mp->id = vs->id; mp->dfmt = dfmt; mp->vlay = vlay; mp->state = -1;
     if (vs->nsmp || vs->ssbos || vs->images || !ssrc_of(&src, R.prog[0], 0)) return NULL;
     if (!g_mv_pl) {                                /* one layout: the vertex stage's constant buffers 1 .. 17, last frame's c3 and c14 */
         VkDescriptorSetLayoutBinding lb[19];
@@ -1560,6 +1565,7 @@ static MvPipe *fsr_mv_pipe(VStage *vs, VkFormat dfmt) {
 static int fsr_mv_prepare(VStage *vs, int tess, MvPrep *o) {
     const Range *u = &R.ubo[0][11], *u3 = &R.ubo[0][0];
     g_mvd.open = 0;
+    if (!D.has_vids && !gfx_options()->frame_gen) return 0;      /* [witchtime] iOS: only for frame generation (the pass costs GPU time) */
     if (R.ncol || !(vs->cbufs >> 14 & 1) || !u->addr || u->size > MV_MAX_BLOCK || !fsr_need_mv() || !fsr_scene_depth()) return 0;
     int fresh = mv_note(&g_mv, u->addr, (uint32_t)u->size, P(u->addr)), why;
     const uint8_t *last = fsr_mv_last(u->addr, (uint32_t)u->size, &why);
@@ -1572,9 +1578,6 @@ static int fsr_mv_prepare(VStage *vs, int tess, MvPrep *o) {
     {   static int all = -1;                       /* TEST ONLY: WT_FSR_MV_ALL=1 draws the ones that did not move too: their vectors must equal the camera's */
         if (all < 0) all = getenv("WT_FSR_MV_ALL") != NULL;
         if (!all && !memcmp(last, P(u->addr), u->size)) return 0; }      /* it did not move: the camera's vector is exact */
-    MvPipe *mp = fsr_mv_pipe(vs, ((VTex *)R.depth.tex->vk)->fmt);
-    if (!mp) return 0;
-    o->pipe = mp->p; o->prev = mp->prev;
     o->p14 = ring_raw(last, u->size); o->n14 = (uint32_t)u->size;
     if (pcam->ring_frame != F.frame || pcam->ring_gen != R.gen) { pcam->ring_off = ring_raw(pcam->b, pcam->n); pcam->ring_gen = R.gen; pcam->ring_frame = F.frame; }
     o->p3 = pcam->ring_off; o->n3 = pcam->n;
@@ -1587,8 +1590,10 @@ static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint3
     if (g_mvd.frame != F.frame) { g_mvd.frame = F.frame; g_mvd.n = 0; g_mvd.depth = R.depth.tex; g_mvd.dview = target_view(&R.depth, R.depth.tex->vk); }
     if (g_mvd.depth != R.depth.tex) return;        /* another depth image of the scene's size: not the one FSR reads (shortcut: the first one of the frame is taken) */
     if (g_mvd.n == g_mvd.cap) { g_mvd.cap = g_mvd.cap ? g_mvd.cap * 2 : 256; g_mvd.d = realloc(g_mvd.d, (size_t)g_mvd.cap * sizeof *g_mvd.d); }
+    MvPipe *mp = fsr_mv_pipe(vs, ((VTex *)R.depth.tex->vk)->fmt, D.has_vids ? 0 : vlay_number(vbd, vnb, vad, vna));
+    if (!mp) return;
     MvDraw *e = &g_mvd.d[g_mvd.n];
-    e->gen = R.gen; e->p = (VkPipeline)q->pipe; e->nb = 0;
+    e->gen = R.gen; e->p = mp->p; e->nb = 0;
     for (unsigned n = 1, ib = 0; n < 18; n++) {    /* the vertex stage's buffers lead draw_prepare's list, in this order */
         if (!(vs->cbufs >> n & 1)) continue;
         const BufRef *b = &bufs[ib++];
@@ -1598,7 +1603,7 @@ static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint3
         e->nb++;
     }
     e->b[e->nb].binding = 54; e->b[e->nb].buf = R.ring_gpu; e->b[e->nb].off = q->p14; e->b[e->nb].range = q->n14; e->nb++;
-    if (q->prev >> 3 & 1) { e->b[e->nb].binding = 43; e->b[e->nb].buf = R.ring_gpu; e->b[e->nb].off = q->p3; e->b[e->nb].range = q->n3; e->nb++; }
+    if (mp->prev >> 3 & 1) { e->b[e->nb].binding = 43; e->b[e->nb].buf = R.ring_gpu; e->b[e->nb].off = q->p3; e->b[e->nb].range = q->n3; e->nb++; }
     e->vnb = vnb; e->vna = vna;
     memcpy(e->vbd, vbd, vnb * sizeof *vbd); memcpy(e->vad, vad, vna * sizeof *vad); memcpy(e->vb, vb, vnb * sizeof *vb); memcpy(e->vo, vo, vnb * sizeof *vo);
     for (int i = 0; i < 16; i++) if (vkept[i] && vkept[i]->busy < R.serial + 256) vkept[i]->busy = R.serial + 256;      /* a kept buffer dropped before the pass stays until it has run (vrc_collect) */
@@ -1626,8 +1631,8 @@ static void mv_jitter(const uint8_t *c3, int w, int h, float *j) {      /* as fs
 static int fsr_mv_pass(Tex *depth, VTex *vd, int w, int h) {
     const MvCam *cam = &g_mvcam[F.frame & 1], *pcam = &g_mvcam[~F.frame & 1];
     int n = g_mvd.frame == F.frame && g_mvd.depth == depth && cam->frame == F.frame && pcam->frame == F.frame - 1 ? g_mvd.n : 0, drawn = 0;
-    g_mvd.n = 0;
-    if (!n || !(F.img[FI_MV].vt->storage & 2)) return 0;
+    g_mvd.n = 0; g_mvd_drawn = 0;
+    if (!n || g_dg_noobj || !(F.img[FI_MV].vt->storage & 2)) return 0;
     float pc[6] = {(float)w, (float)h, 0, 0, 0, 0};
     mv_jitter(cam->b, w, h, &pc[2]); mv_jitter(pcam->b, w, h, &pc[4]);
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
@@ -1660,8 +1665,8 @@ static int fsr_mv_pass(Tex *depth, VTex *vd, int w, int h) {
         vkCmdSetViewport(R.cmd, 0, 1, &e->vp); vkCmdSetScissor(R.cmd, 0, 1, &e->sc);
         vkCmdSetCullMode(R.cmd, e->cull); vkCmdSetFrontFace(R.cmd, (VkFrontFace)e->ff);
         vkCmdSetPrimitiveTopology(R.cmd, (VkPrimitiveTopology)e->topo); vkCmdSetPrimitiveRestartEnable(R.cmd, e->rst);
-        vkCmdSetDepthBiasEnable(R.cmd, e->dbe); vkCmdSetDepthBias(R.cmd, e->bias[0], e->bias[1], e->bias[2]);
-        vkCmdSetVertexInputEXT(R.cmd, e->vnb, e->vbd, e->vna, e->vad);
+        if (D.has_vids) { vkCmdSetDepthBiasEnable(R.cmd, e->dbe); vkCmdSetDepthBias(R.cmd, e->bias[0], e->bias[1], e->bias[2]); vkCmdSetVertexInputEXT(R.cmd, e->vnb, e->vbd, e->vna, e->vad); }
+        else { vkCmdSetDepthBiasEnable(R.cmd, VK_TRUE); vkCmdSetDepthBias(R.cmd, (e->dbe ? e->bias[0] : 0.0f) - 8.0f, e->dbe ? e->bias[1] : 0.0f, e->dbe ? e->bias[2] : 0.0f); }      /* [witchtime] toward the camera by a few steps */
         if (e->vnb) vkCmdBindVertexBuffers(R.cmd, 0, e->vnb, e->vb, e->vo);
         vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_mv_pl, 0, (uint32_t)e->nb, wr);
         vkCmdPushConstants(R.cmd, g_mv_pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 12, e->pc);
@@ -1676,6 +1681,7 @@ static int fsr_mv_pass(Tex *depth, VTex *vd, int w, int h) {
     F.depth_layout = vd->layout;
     R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;      /* a pipeline and dynamic state of our own */
     g_mvlog.replayed += drawn;
+    g_mvd_drawn = drawn;
     return drawn;
 }
 /* TEST ONLY (WT_FSR_MVDUMP=<frame>): FI_MV of that frame before and after the velocity pass, raw RG16F rows, as
