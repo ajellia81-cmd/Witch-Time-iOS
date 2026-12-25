@@ -1429,6 +1429,7 @@ static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
  * down while the game is under 60 and back up with room (rs_auto_tick). Step 0 is TAA quality's size / the full size. */
 static int g_fg_hold;                              /* (nvn_vk_fg.c fg_hold_update) */
 static int g_auto_step, g_auto_kind;
+static int g_dg_busy;                              /* (nvn_vk_fg.c: the diagnosis is measuring, the scene's size stays) */
 static int rs_auto_kind(void) { const GfxOptions *o = gfx_options(); return o->upscaler == 31 ? 1 : o->upscaler == 0 && !o->no_dynres ? 2 : 0; }
 static float rs_scale(void) {
     if (g_rs < 0) {
@@ -8197,7 +8198,7 @@ static void rs_auto_tick(void) {
         if (was) { pass_end(); cmd_wait_all(); rs_apply(); }
         return;
     }
-    if (!k || pcmenu_is_open() || ms <= 0.0 || ms >= 100.0) return;
+    if (!k || g_dg_busy || pcmenu_is_open() || ms <= 0.0 || ms >= 100.0) return;
     sum += ms < 34.0 ? ms : 34.0;
     if (++n < 30) return;
     double avg = sum / n, gpu = g_ts_on > 0 ? (g_ts_ns - ns0) / 1e6 / (double)n : 0.0, held = (double)(now - since) / (double)fq;

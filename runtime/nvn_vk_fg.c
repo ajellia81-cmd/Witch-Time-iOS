@@ -599,7 +599,7 @@ static struct {
 static LONG64 dg_qpf(void) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); return fq.QuadPart; }
 static double dg_secs(void) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); return (double)(tk() - DG.t0) / (double)fq.QuadPart; }
 static int g_fg_late;                               /* [witchtime] this frame came late: its vectors span more time, the picture is not pushed on */
-static float dg_scale(void) { static const float m[4] = {0.5f, 0.5f, 0.0f, 0.5f}; return g_fg_late && !DG.phase ? 0.0f : m[DG.phase]; }
+static float dg_scale(void) { static const float m[5] = {0.5f, 0.5f, 0.0f, 0.5f, 0.5f}; return g_fg_late && !DG.phase ? 0.0f : m[DG.phase]; }
 /* A game under 60 with generation on shows a doubled, trailing picture and runs slower than with it off: generation (and the
  * object vector pass) stops at once. It comes back only when the game has held 60 for two windows with GPU time to spare
  * (generation costs 4 ms and more here): a try into a heavy scene dropped frames each time. A steady 30 keeps it. */
@@ -610,7 +610,7 @@ static void fg_hold_update(LONG64 now, double ms) {
     if (++n < 30) return;
     double avg = sum / n, gpu = g_ts_on > 0 ? (g_ts_ns - ns0) / 1e6 / (double)n : 0.0, held = since ? (double)(now - since) / (double)dg_qpf() : 1e9;
     sum = 0.0; n = 0; ns0 = g_ts_ns;
-    if (DG.state) { g_fg_hold = 0; return; }                /* the diagnosis needs its pictures */
+    if (DG.state || (gfx_fg_shot() && !DG.on)) { g_fg_hold = 0; return; }                /* the diagnosis needs its pictures */
     if (!g_fg_hold) {
         if (avg > 17.4 && avg < 30.0) {
             wait = held < 5.0 ? (wait < 30.0 ? wait * 2.0 : 60.0) : 10.0;      /* (held: since the last resume) */
@@ -640,10 +640,23 @@ static void dg_update(void) {                       /* once a generated picture,
     if (!on) { DG.state = DG.state == 2 ? 2 : 0; DG.phase = 0; g_dg_noobj = 0; }
     DG.on = on;
     if (DG.state == 1 && dg_secs() >= 5.0) { DG.state = 2; DG.n = 0; }
+    g_dg_busy = DG.state != 0;
     if (DG.state == 3) {
+        /* 6 s each: 1 = as played, 2 = no motion, 3 = the camera's vectors only, 4 = no generation at all. Each phase's GPU
+         * and frame time (its first second left out) say what each part costs: stand still while it runs. */
+        static const char *const what[5] = {"", "all on", "no motion", "object vectors off", "generation off"};
+        static double ns0; static LONG64 t0; static int frames = -1;
         int ph = 1 + (int)(dg_secs() / 6.0);
-        if (ph > 3) { ph = 0; DG.state = 0; printf("nvn_vk_fg: diag: phases done, normal again\n"); }
-        if (ph != DG.phase) { DG.phase = ph; g_dg_noobj = ph == 3; if (ph) { g_dg_plog = 24; printf("nvn_vk_fg: diag: phase %d (motion %.2f, object vectors %s)\n", ph, (double)dg_scale(), ph == 3 ? "off" : "on"); } }
+        if (ph > 4) ph = 0;
+        if (ph != DG.phase) {
+            if (DG.phase && frames > 0)
+                printf("nvn_vk_fg: cost: phase %d (%s): GPU %.2f ms, frame %.2f ms (%d frames)\n", DG.phase, what[DG.phase],
+                       (g_ts_ns - ns0) / 1e6 / frames, (double)(tk() - t0) * 1000.0 / (double)dg_qpf() / frames, frames);
+            DG.phase = ph; frames = -1; g_dg_noobj = ph >= 3;
+            if (ph) { g_dg_plog = 24; printf("nvn_vk_fg: diag: phase %d (%s)\n", ph, what[ph]); }
+            else { DG.state = 0; printf("nvn_vk_fg: diag: phases done, normal again\n"); }
+        } else if (frames >= 0) frames++;
+        else if (dg_secs() - 6.0 * (ph - 1) >= 1.0) { frames = 0; ns0 = g_ts_ns; t0 = tk(); }
     }
 }
 static int dg_bpp(VkFormat f) {
@@ -707,6 +720,7 @@ static void dg_write(void) {        /* the last frame's copies: wait, append the
 static void fgw_prepare(VTex *vd, int w, int h, int reset) {
     (void)vd;
     if (FW.ok < 0 || !F.depth_view || !F.img[FI_MV].vt) return;
+    if (DG.phase == 4) return;                     /* (diagnosis: no generation; FW.prep stays old, fgw_run makes nothing) */
     if (!fgw_setup()) return;
     int nw = (w + 1) / 2, nh = (h + 1) / 2, tw = (nw + 7) / 8, th = (nh + 7) / 8;
     if (nw <= 0 || nh <= 0 || tw <= 0 || th <= 0) return;
@@ -848,7 +862,7 @@ static void fg_m4_ngx(float out[16], const double m[16]) {      /* column-vector
 /* fsr_run, once the frame's motion vectors are written and with the scene's depth read-only */
 static void fg_scene(VTex *vd, int w, int h, int reset, const double mm[16], double jx, double jy) {
     if (!fg_mode()) { g_fg_hold = 0; return; }
-    if (fg_mode() == FG_WARP) { fg_pace(); if (g_fg_hold) return; }      /* (no scene_frame: fg_make shows the real frame only) */
+    if (fg_mode() == FG_WARP) { fg_pace(); if (g_fg_hold && !gfx_fg_shot()) return; }      /* (no scene_frame: fg_make shows the real frame only) */
     G.scene_frame = F.frame; G.scene_w = w; G.scene_h = h; G.scene_reset = reset;
     const float *m = F.c3;
     double p[16], pi[16], mmi[16];
