@@ -600,24 +600,29 @@ static LONG64 dg_qpf(void) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); r
 static double dg_secs(void) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); return (double)(tk() - DG.t0) / (double)fq.QuadPart; }
 static int g_fg_late;                               /* [witchtime] this frame came late: its vectors span more time, the picture is not pushed on */
 static float dg_scale(void) { static const float m[4] = {0.5f, 0.5f, 0.0f, 0.5f}; return g_fg_late && !DG.phase ? 0.0f : m[DG.phase]; }
-/* A game under 60 with generation on shows a doubled, trailing picture: generation (and the object vector pass) stops until
- * the game holds 60 again. A steady 30 (30 ms a frame and more) is what generation is for and keeps it. A try that fails at
- * once doubles the wait before the next one. */
+/* A game under 60 with generation on shows a doubled, trailing picture and runs slower than with it off: generation (and the
+ * object vector pass) stops at once. It comes back only when the game has held 60 for two windows with GPU time to spare
+ * (generation costs 4 ms and more here): a try into a heavy scene dropped frames each time. A steady 30 keeps it. */
 static void fg_hold_update(LONG64 now, double ms) {
-    static double sum; static int n; static LONG64 since; static double wait = 5.0;
+    static double sum, ns0; static int n, room; static LONG64 since; static double wait = 10.0;
     if (ms <= 0.0 || ms >= 100.0) return;
     sum += ms < 34.0 ? ms : 34.0;
     if (++n < 30) return;
-    double avg = sum / n, held = since ? (double)(now - since) / (double)dg_qpf() : 1e9;
-    sum = 0.0; n = 0;
+    double avg = sum / n, gpu = g_ts_on > 0 ? (g_ts_ns - ns0) / 1e6 / (double)n : 0.0, held = since ? (double)(now - since) / (double)dg_qpf() : 1e9;
+    sum = 0.0; n = 0; ns0 = g_ts_ns;
     if (DG.state) { g_fg_hold = 0; return; }                /* the diagnosis needs its pictures */
-    if (!g_fg_hold && avg > 17.4 && avg < 30.0 && !rs_auto_can_drop()) {      /* (a smaller scene first, where allowed) */
-        wait = held < 3.0 ? (wait < 20.0 ? wait * 2.0 : 40.0) : 5.0;        /* (held: since the last resume) */
-        g_fg_hold = 1; since = now;
-        printf("nvn_vk_fg: %.1f ms a frame: generation paused (next try in %.0f s)\n", avg, wait);
-    } else if (g_fg_hold && held >= wait && (avg <= 17.2 || avg >= 30.0)) {
+    if (!g_fg_hold) {
+        if (avg > 17.4 && avg < 30.0) {
+            wait = held < 5.0 ? (wait < 30.0 ? wait * 2.0 : 60.0) : 10.0;      /* (held: since the last resume) */
+            g_fg_hold = 1; room = 0; since = now;
+            printf("nvn_vk_fg: %.1f ms a frame (GPU %.1f): generation paused (for %.0f s at least)\n", avg, gpu, wait);
+        }
+        return;
+    }
+    room = avg >= 30.0 || (avg <= 17.2 && gpu < 12.0) ? room + 1 : 0;
+    if (held >= wait && room >= 2) {
         g_fg_hold = 0; since = now;
-        printf("nvn_vk_fg: %.1f ms a frame: generation resumed\n", avg);
+        printf("nvn_vk_fg: %.1f ms a frame (GPU %.1f): generation resumed\n", avg, gpu);
     }
 }
 static void fg_pace(void) {                         /* once a generated picture: the time since the last one against the usual */

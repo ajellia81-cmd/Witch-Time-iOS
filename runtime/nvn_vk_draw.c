@@ -1430,7 +1430,6 @@ static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
 static int g_fg_hold;                              /* (nvn_vk_fg.c fg_hold_update) */
 static int g_auto_step, g_auto_kind;
 static int rs_auto_kind(void) { const GfxOptions *o = gfx_options(); return o->upscaler == 31 ? 1 : o->upscaler == 0 && !o->no_dynres ? 2 : 0; }
-static int rs_auto_can_drop(void) { int k = rs_auto_kind(); return k && (k != g_auto_kind || g_auto_step < 3); }
 static float rs_scale(void) {
     if (g_rs < 0) {
         const char *e = getenv("WT_VK_SCALE");
@@ -8206,7 +8205,8 @@ static void rs_auto_tick(void) {
     if (skip > 0) { skip--; return; }
     const float *share = k == 1 ? taa : dyn;
     int to = g_auto_step;
-    if (avg > 17.4 && avg < 30.0) {
+    if (gfx_options()->frame_gen && !g_fg_hold) slow = 0;      /* (generation gives way first: fg_hold_update) */
+    else if (avg > 17.4 && avg < 30.0) {
         if (++slow >= 2 && to < 3) { to++; wait = held < 5.0 && wait < 60.0 ? wait * 2.0 : held < 5.0 ? 120.0 : 20.0; }
     } else {
         slow = 0;

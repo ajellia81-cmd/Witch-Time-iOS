@@ -169,7 +169,7 @@ static const char *const k_kr_words[][2] = {
     {"Block", "가드"}, {"Summon Cheshire", "체셔 소환"}, {"Not used", "쓰지 않음"},
     {"FSR 1", "FSR 1"}, {"FSR 1 Quality", "FSR 1 품질"}, {"FSR 1 Balanced", "FSR 1 균형"}, {"FSR 1 Performance", "FSR 1 성능"},
     {"FSR 1 Ultra Performance", "FSR 1 울트라 성능"}, {"TAA", "TAA"}, {"TAA Quality", "TAA 품질"}, {"TAA Balanced", "TAA 균형"},
-    {"TAA Performance", "TAA 성능"}, {"TAA Ultra Performance", "TAA 울트라 성능"}, {"TAA Auto", "TAA 자동"}, {"Surround (5.1)", "서라운드 (5.1)"},
+    {"TAA Performance", "TAA 성능"}, {"TAA Ultra Performance", "TAA 울트라 성능"}, {"TAA Auto", "TAA 자동"}, {"Needs upscaling off", "업스케일링 끄면 사용"}, {"Surround (5.1)", "서라운드 (5.1)"},
     {"Keep shape", "비율 유지"}, {"Stretch", "화면 채우기"},
     {"Press a button\xE2\x80\xA6", "버튼을 누르세요\xE2\x80\xA6"}, {"Press again to quit", "한 번 더 누르면 종료"},
     {"PC Settings", "설정"}, {"Graphics", "그래픽"}, {"Controls", "조작"}, {"Controls  \xE2\x80\xBA  Rebind buttons", "조작  \xE2\x80\xBA  버튼 다시 설정"},
@@ -223,8 +223,8 @@ static const Row k_rows[] = {
 #endif
      , "WT_UPSCALER", IOSD("taa_quality", "off"), A_SCALE, 0,
 #ifdef WT_IOS
-     {"off", "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance", "taa", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance", "taa_auto"},
-     {"Off", "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance", "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance", "TAA Auto"}},      /* [witchtime] iOS: only what runs here (no DLSS, FSR 3 / 4 or XeSS on the phone) */
+     {"off", "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance", "taa", "taa_auto", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance"},
+     {"Off", "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance", "TAA", "TAA Auto", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance"}},      /* [witchtime] iOS: only what runs here (no DLSS, FSR 3 / 4 or XeSS on the phone) */
 #else
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
       "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",
@@ -384,12 +384,12 @@ int pcmenu_key_hidden(const char *key) {
 #endif
     return 0;
 }
-static int dynres_hidden(int i) {                  /* [witchtime] the dynamic resolution row: only while upscaling is off */
+static int dynres_locked(int i) {                  /* [witchtime] the dynamic resolution row: set only while upscaling is off */
     if (strcmp(k_rows[i].key, "dynamic_resolution")) return 0;
     for (int k = 0; k < NROW; k++) if (!strcmp(k_rows[k].key ? k_rows[k].key : "", "upscaler")) return g_cur[k] != 0;
     return 0;
 }
-static int row_on(int i) { return !dynres_hidden(i) && g_shown[i] && g_page == (k_rows[i].apply == A_MOD ? 4 : k_rows[i].apply >= A_KB_RESET ? 3 :k_rows[i].apply >= A_CHAR ? 2 : k_rows[i].apply >= A_PROMPTS) && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
+static int row_on(int i) { return g_shown[i] && g_page == (k_rows[i].apply == A_MOD ? 4 : k_rows[i].apply >= A_KB_RESET ? 3 :k_rows[i].apply >= A_CHAR ? 2 : k_rows[i].apply >= A_PROMPTS) && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
 static int row_count(int i) { if (k_rows[i].apply == A_BIND) return 16; int n = 0; while (n < ROW_VALUES && k_rows[i].val[n]) n++; return n; }
 static int find_val(int i, const char *v) {
     for (int k = 0; k < row_count(i); k++) {
@@ -974,6 +974,7 @@ static const char *val_name(int i) {
     if (k_rows[i].apply == A_GFX_RESET && g_gfx_ask) return "Press again to reset";
     if (k_rows[i].apply == A_KB) return "";               /* (its two boxes are drawn by the row) */
     if (k_rows[i].apply == A_BIND) return pad_name(g_cur[i]);
+    if (dynres_locked(i)) return TRW("Needs upscaling off");
     if (g_cur[i] >= 0 && k_rows[i].apply == A_SCALE && !strcmp(k_rows[i].key, "resolution_scale") && gfx_options()->handheld) {      /* the names are docked heights; handheld scenes are 496 high (nvn_vk_draw.c rs_handheld) */
         static char b[16];
         snprintf(b, sizeof b, "%dp", (int)(atof(k_rows[i].val[g_cur[i]]) * 496 + 0.5));
@@ -1650,6 +1651,7 @@ static int nearest(int i, int dir, int wrap) {
     return best >= 0 ? best : wrap || !any ? (dir > 0 ? 0 : n - 1) : -1;
 }
 static void change(int i, int dir, int wrap) {             /* wrap 0 (left / right): stops at the ends; 1 (A, a click): round */
+    if (dynres_locked(i)) return;
     int n = row_count(i);
     if (!n) return;                                        /* (a key row: its boxes are chosen, not stepped through) */
     if (k_rows[i].apply == A_BIND) wrap = 1;
