@@ -7965,7 +7965,7 @@ static int surface_current(void) {
 }
 #endif
 void nvn_vk_present_flush_job(void *arg) { (void)arg; if (V.alive) present_flush_one(0); }      /* the tick */
-void nvn_vk_fg_flush_job(void *arg) { (void)arg; if (V.alive && !g_pend[0].on) present_flush_one(1); }      /* half a frame after the generated picture (one still kept for its tick: the frame waits for it, the tick starts the timer again) */
+void nvn_vk_fg_flush_job(void *arg);
 #include "nvn_vk_flash.c"                         /* session 13: the white-flash detector (fl_pass, fl_capture, fl_shutdown) */
 /* nvn_vk_m4.c m4_barrier, render thread, g_sh_lock NOT held: the held loading screen once more, with the bar at `frac` */
 static void present_progress(float frac) { if (!g_ovl.bar_arg) return; g_ovl.frac = frac; g_ovl.thick = 8; vk_present2(g_ovl.bar_arg, 1); g_ovl.thick = 0; }
@@ -8180,6 +8180,90 @@ static void rtp_tick(void) {
 #else
 static void rtp_tick(void) {}
 #endif
+/* [witchtime] `vt` (the game's window texture, or frame generation's picture) into the present target through the game's crop */
+static void present_blit(VTex *vt, const int *crop, VkImage tgt, int *fl_s4) {
+        VkImageSubresourceRange sr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            VkImageBlit b;
+            int s4[4] = {0, 0, vt->w, vt->h};
+            if (crop[2] > 0 && crop[3] > 0) memcpy(s4, crop, sizeof s4);
+            if (vt->rs && crop[2] > 0 && crop[3] > 0) {      /* track O: the crop is in the game's pixels */
+                int x1 = rs_edge(s4[0] + s4[2], vt->sx, vt->w), y1 = rs_edge(s4[1] + s4[3], vt->sy, vt->h);
+                s4[0] = rs_edge(s4[0], vt->sx, vt->w); s4[1] = rs_edge(s4[1], vt->sy, vt->h); s4[2] = x1 - s4[0]; s4[3] = y1 - s4[1];
+            }
+            memcpy(fl_s4, s4, sizeof fl_s4);           /* PR #8: taken BEFORE rs_reduce: fl_capture reads this rectangle of vt itself, not of a reduction step */
+            VTex *src = vt;
+            if (vt->rs && vt->sx > 1.0f) rs_reduce(&src, s4, (int)V.extent.width, (int)V.extent.height);      /* PR #8 (stephenjayakar): track O, supersampling: halved in 2:1 steps to at most twice the window */
+            memset(&b, 0, sizeof b);
+            b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
+            b.srcOffsets[0].x = s4[0]; b.srcOffsets[0].y = s4[1]; b.srcOffsets[1].x = s4[0] + s4[2]; b.srcOffsets[1].y = s4[1] + s4[3]; b.srcOffsets[1].z = 1;
+            b.dstOffsets[1].x = (int32_t)V.extent.width; b.dstOffsets[1].y = (int32_t)V.extent.height; b.dstOffsets[1].z = 1;
+            {   /* [Recomps#1] aspect = keep (graphics.ini, the default): in a window of another shape (an ultrawide monitor in
+                 * borderless or fullscreen mode) the picture keeps its shape, centred, with black bars at the sides or at the
+                 * top and bottom; stretch = it fills the window, as before. The shape is the game's crop (fl_s4, before rs_reduce). */
+                int W = (int)V.extent.width, H = (int)V.extent.height, pw = fl_s4[2], ph = fl_s4[3];
+                if (!gfx_options()->aspect_stretch && pw > 0 && ph > 0 && W > 0 && H > 0) {
+                    long long ww = (long long)W * ph, hh = (long long)H * pw;      /* W/H against pw/ph, in integers */
+                    int x0 = 0, y0 = 0, w = W, h = H;
+                    if (ww > hh + ph) { w = (int)((long long)H * pw / ph); x0 = (W - w) / 2; }          /* wider: bars left and right */
+                    else if (hh > ww + pw) { h = (int)((long long)W * ph / pw); y0 = (H - h) / 2; }     /* taller: bars top and bottom */
+                    if (x0 > 0 || y0 > 0) {
+                        VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f;
+                        vkCmdClearColorImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr);
+                        xfer_wait();      /* the clear before the blit into the same image */
+                        b.dstOffsets[0].x = x0; b.dstOffsets[0].y = y0; b.dstOffsets[1].x = x0 + w; b.dstOffsets[1].y = y0 + h;
+                    }
+                }
+            }
+            g_hdr.rect[0] = (float)b.dstOffsets[0].x; g_hdr.rect[1] = (float)b.dstOffsets[0].y; g_hdr.rect[2] = (float)(b.dstOffsets[1].x - b.dstOffsets[0].x); g_hdr.rect[3] = (float)(b.dstOffsets[1].y - b.dstOffsets[0].y);
+            if (g_pt_on > 0) pt_mark((int)V.extent.width, (int)V.extent.height, 0, 0, 0, 1, 2);
+            if (!fsr1_present(src, s4, tgt, &b, src == vt))
+                vkCmdBlitImage(R.cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);      /* PR #8: src = vt, or the last reduction step */
+}
+/* [witchtime] frame generation, Motion Warp: the generated picture takes its swapchain image when it is due, half a frame
+ * after the real one. Taken together with the real frame's (two images of three a game frame) the render thread stood in the
+ * acquire and the submission for 12 ms a frame and the game ran slower than with generation off. */
+static struct { int on, crop[4]; VTex *vt; VkFormat want; uint64_t frame; } g_later;
+static VTex *fg_out_now(void);                     /* nvn_vk_fg.c */
+static void present_later(void) {
+    if (!g_later.on) return;
+    g_later.on = 0;
+    VTex *vt = g_later.vt;
+    if (!V.alive || !V.swapchain || !vt || vt != fg_out_now() || V.format.format != g_later.want) return;
+    cmd_submit(NULL, NULL);                        /* what the next frame has recorded so far does not wait for the display */
+    g_isem = (g_isem + 1) % NSLOT;
+    if (!g_sem[g_isem][0]) { VkSemaphoreCreateInfo smi = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; VKC(vkCreateSemaphore(V.device, &smi, NULL, &g_sem[g_isem][0])); VKC(vkCreateSemaphore(V.device, &smi, NULL, &g_sem[g_isem][1])); }
+    VkSemaphore acq = g_sem[g_isem][0], rend = g_sem[g_isem][1];
+    uint32_t index = 0;
+    VkResult r = vkAcquireNextImageKHR(V.device, V.swapchain, 1000000000ull, acq, NULL, &index);
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { g_pend_recreate = 1; return; }
+    if (index < 16) {
+        if (!g_sem_img[index]) { VkSemaphoreCreateInfo smi2 = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; VKC(vkCreateSemaphore(V.device, &smi2, NULL, &g_sem_img[index])); }
+        rend = g_sem_img[index];
+    }
+    int fl_s4[4] = {0, 0, vt->w, vt->h};
+    cmd_begin();
+    vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    cmd_begin();
+    g_hdr.frame = g_later.frame; g_hdr.rect[2] = 0; g_hdr.rect[3] = 0;
+    g_hdr.deband = deband_want(g_later.frame);
+    g_present_pic = V.hdr || ((g_hdr.deband || g_hdr.deband_alt) && !g_hdr.broken && !g_hdr.deb_broken);
+    VkImage tgt = g_present_pic ? hdr_picture(g_later.want) : V.images[index];
+    image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    present_blit(vt, g_later.crop, tgt, fl_s4);
+    overlay_draw(tgt);
+    pcm_vk_draw(tgt);
+    if (g_present_pic) hdr_pass(index, tgt);
+    else image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    cmd_submit(acq, rend);
+    VkPresentInfoKHR pr = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    pr.waitSemaphoreCount = 1; pr.pWaitSemaphores = &rend; pr.swapchainCount = 1; pr.pSwapchains = &V.swapchain; pr.pImageIndices = &index;
+    LONG64 qp0 = tk();
+    r = vkQueuePresentKHR(V.queue, &pr);
+    dg_present("later, generated", qp0, (int)r);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || swap_suboptimal(r)) g_pend_recreate = 1;
+    else vk_ok("vkQueuePresentKHR", r);
+}
+void nvn_vk_fg_flush_job(void *arg) { (void)arg; if (V.alive && !g_pend[0].on) { present_flush_one(1); present_later(); } }      /* half a frame after the generated picture (one still kept for its tick: the frame waits for it, the tick starts the timer again) */
 /* [witchtime] once a game frame, between two frames: half-second windows. One second under 60 (a steady 30 is left alone)
  * steps down; up again after a wait with the game at 60 and, where the GPU's clock is read, room for the larger size. A step
  * up that fails at once doubles the wait. A step makes the screen-size images again, so steps are rare. */
@@ -8352,11 +8436,18 @@ swap: ;
     /* [witchtime] issue 119: with a generated picture (fg_make) the rest runs twice: interpolated modes (FSR/DLSS) show
      * the generated picture first and hold the real frame for half a frame later (g_pend[1]); Motion Warp extrapolates
      * N+0.5 so the real frame shows first (0 added latency) and the warped picture follows half a frame later. */
+    g_later.on = 0;                                /* (one not shown before the next frame is dropped) */
     VTex *vt_real = vt, *gen = !progress && vt && vt->samples == 1 ? fg_make(t, vt, t_present) : NULL;
     int fg_after = gen && fg_extrapolate();
     for (int fgp = gen ? 0 : 1; fgp < 2; fgp++) {
     int is_real = !gen || (fg_after ? fgp == 0 : fgp == 1);
     VTex *vt = is_real ? vt_real : gen;
+    if (fg_after && fgp == 1) {                    /* [witchtime] the generated picture: at its time (present_later) */
+        g_later.on = 1; g_later.vt = gen; g_later.want = want; g_later.frame = frame;
+        memcpy(g_later.crop, j->win->crop, sizeof g_later.crop);
+        InterlockedIncrement64(&g_vk_frames);
+        break;
+    }
     uint32_t index = 0;
     VkResult r = VK_SUCCESS;
     /* one pair of semaphores per present, NSLOT in turn: a semaphore handed to vkAcquireNextImageKHR must not still be waited
@@ -8405,41 +8496,7 @@ swap: ;
         VkImage tgt = g_present_pic ? hdr_picture(want) : V.images[index];      /* [Recomps#1] finding 147: in HDR the 8-bit picture, which hdr_pass writes into the swapchain image */
         image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         if (vt && vt->samples == 1 && !(progress && g_ovl.screen)) {      /* the first-run screen is ours: a dark picture, not the game's frame */
-            VkImageBlit b;
-            int s4[4] = {0, 0, vt->w, vt->h};
-            if (j->win->crop[2] > 0 && j->win->crop[3] > 0) memcpy(s4, j->win->crop, sizeof s4);
-            if (vt->rs && j->win->crop[2] > 0 && j->win->crop[3] > 0) {      /* track O: the crop is in the game's pixels */
-                int x1 = rs_edge(s4[0] + s4[2], vt->sx, vt->w), y1 = rs_edge(s4[1] + s4[3], vt->sy, vt->h);
-                s4[0] = rs_edge(s4[0], vt->sx, vt->w); s4[1] = rs_edge(s4[1], vt->sy, vt->h); s4[2] = x1 - s4[0]; s4[3] = y1 - s4[1];
-            }
-            memcpy(fl_s4, s4, sizeof fl_s4);           /* PR #8: taken BEFORE rs_reduce: fl_capture reads this rectangle of vt itself, not of a reduction step */
-            VTex *src = vt;
-            if (vt->rs && vt->sx > 1.0f) rs_reduce(&src, s4, (int)V.extent.width, (int)V.extent.height);      /* PR #8 (stephenjayakar): track O, supersampling: halved in 2:1 steps to at most twice the window */
-            memset(&b, 0, sizeof b);
-            b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
-            b.srcOffsets[0].x = s4[0]; b.srcOffsets[0].y = s4[1]; b.srcOffsets[1].x = s4[0] + s4[2]; b.srcOffsets[1].y = s4[1] + s4[3]; b.srcOffsets[1].z = 1;
-            b.dstOffsets[1].x = (int32_t)V.extent.width; b.dstOffsets[1].y = (int32_t)V.extent.height; b.dstOffsets[1].z = 1;
-            {   /* [Recomps#1] aspect = keep (graphics.ini, the default): in a window of another shape (an ultrawide monitor in
-                 * borderless or fullscreen mode) the picture keeps its shape, centred, with black bars at the sides or at the
-                 * top and bottom; stretch = it fills the window, as before. The shape is the game's crop (fl_s4, before rs_reduce). */
-                int W = (int)V.extent.width, H = (int)V.extent.height, pw = fl_s4[2], ph = fl_s4[3];
-                if (!gfx_options()->aspect_stretch && pw > 0 && ph > 0 && W > 0 && H > 0) {
-                    long long ww = (long long)W * ph, hh = (long long)H * pw;      /* W/H against pw/ph, in integers */
-                    int x0 = 0, y0 = 0, w = W, h = H;
-                    if (ww > hh + ph) { w = (int)((long long)H * pw / ph); x0 = (W - w) / 2; }          /* wider: bars left and right */
-                    else if (hh > ww + pw) { h = (int)((long long)W * ph / pw); y0 = (H - h) / 2; }     /* taller: bars top and bottom */
-                    if (x0 > 0 || y0 > 0) {
-                        VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f;
-                        vkCmdClearColorImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr);
-                        xfer_wait();      /* the clear before the blit into the same image */
-                        b.dstOffsets[0].x = x0; b.dstOffsets[0].y = y0; b.dstOffsets[1].x = x0 + w; b.dstOffsets[1].y = y0 + h;
-                    }
-                }
-            }
-            g_hdr.rect[0] = (float)b.dstOffsets[0].x; g_hdr.rect[1] = (float)b.dstOffsets[0].y; g_hdr.rect[2] = (float)(b.dstOffsets[1].x - b.dstOffsets[0].x); g_hdr.rect[3] = (float)(b.dstOffsets[1].y - b.dstOffsets[0].y);
-            if (g_pt_on > 0) pt_mark((int)V.extent.width, (int)V.extent.height, 0, 0, 0, 1, 2);
-            if (!fsr1_present(src, s4, tgt, &b, src == vt))
-                vkCmdBlitImage(R.cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);      /* PR #8: src = vt, or the last reduction step */
+            present_blit(vt, j->win->crop, tgt, fl_s4);
         } else { VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f; vkCmdClearColorImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
         if (is_real) fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
         overlay_draw(tgt);

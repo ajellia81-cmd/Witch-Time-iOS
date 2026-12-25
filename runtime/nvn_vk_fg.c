@@ -999,4 +999,5 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
     else if (G.runs % 3600 == 0) printf("nvn_vk_fg: %lld generated pictures, %lld shown\n", (long long)G.runs, (long long)G.shown);
     return out;
 }
+static VTex *fg_out_now(void) { return G.out.vt; }
 static void fg_shutdown(void) { fgw_shutdown(); fga_shutdown(); fgd_shutdown(); }      /* fsr_shutdown, before DLSS and FSR 4 go: the GPU is idle (the images go with the others) */
