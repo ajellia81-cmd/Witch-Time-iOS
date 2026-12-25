@@ -612,6 +612,7 @@ static void fg_hold_update(LONG64 now, double ms) {
     sum = 0.0; n = 0; ns0 = g_ts_ns;
     if (DG.state || (gfx_fg_shot() && !DG.on)) { g_fg_hold = 0; return; }                /* the diagnosis needs its pictures */
     if (!g_fg_hold) {
+        if (rs_auto_kind() == 1 && g_auto_step < TAA_AUTO_900P) return;      /* TAA auto above 900p: the size gives way first (rs_auto_tick) */
         if (avg > 17.4 && avg < 30.0) {
             wait = held < 5.0 ? (wait < 30.0 ? wait * 2.0 : 60.0) : 10.0;      /* (held: since the last resume) */
             g_fg_hold = 1; room = 0; since = now;

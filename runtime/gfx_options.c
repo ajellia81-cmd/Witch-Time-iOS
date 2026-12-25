@@ -265,7 +265,7 @@ static const char *const k_default_ini =
 #ifdef WT_IOS
 ";   iOS: taa_quality by default (the scene drawn at the 1.5x-smaller size and the built-in TAA brings it up to the screen).\r\n"
 "upscaler = taa_quality\r\n"
-";   taa_auto: TAA whose scene size steps 100/90/80/75 % of 900p while the game is under 60.\r\n"
+";   taa_auto: TAA at the window's size, stepping down (through 900p to 75 % of it) while the game is under 60.\r\n"
 "\r\n"
 "; dynamic_resolution = on | off      (only with upscaler = off): the scene steps down to 70 % while the game is under 60.\r\n"
 "dynamic_resolution = on\r\n"

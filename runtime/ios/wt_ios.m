@@ -98,6 +98,9 @@ static void observe_app(void) {
     [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:q usingBlock:^(NSNotification *n) { (void)n; app_hold("inactive"); }];
     [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:q usingBlock:^(NSNotification *n) { (void)n; app_hold("in the background"); }];
     [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:q usingBlock:^(NSNotification *n) { (void)n; app_go_on(); }];
+    /* iOS posts the change only after the state has been read once */
+    printf("ios: heat state at the start %d (0 nominal .. 3 critical), low power mode %s\n",
+           (int)NSProcessInfo.processInfo.thermalState, NSProcessInfo.processInfo.lowPowerModeEnabled ? "on" : "off");
     [nc addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil queue:q usingBlock:^(NSNotification *n) {
         (void)n;
         static const char *const k[4] = {"nominal", "fair", "serious", "critical"};

@@ -1426,11 +1426,18 @@ static float g_rs_r = -1.0f;                        /* render scale: rs_scale() 
 static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4, 16 .. 20 XeSS, 21 .. 25 FSR 1, 26 .. 30 TAA / TAAU in the same order */
 static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
 /* [witchtime] TAA auto (upscaler 31) and dynamic resolution (upscaler off, dynamic_resolution = on): the scene's size steps
- * down while the game is under 60 and back up with room (rs_auto_tick). Step 0 is TAA quality's size / the full size. */
+ * down while the game is under 60 and back up with room (rs_auto_tick). Step 0 is TAA's size (the window's, as taa) / the full size. */
 static int g_fg_hold;                              /* (nvn_vk_fg.c fg_hold_update) */
 static int g_auto_step, g_auto_kind;
 static int g_dg_busy;                              /* (nvn_vk_fg.c: the diagnosis is measuring, the scene's size stays) */
 static int rs_auto_kind(void) { const GfxOptions *o = gfx_options(); return o->upscaler == 31 ? 1 : o->upscaler == 0 && !o->no_dynres ? 2 : 0; }
+/* TAA auto's sizes: TAA (the window's pixels), between, TAA quality's (the game's 900p), then 90 / 80 / 75 % of that */
+#define TAA_AUTO_LAST 5
+#define TAA_AUTO_900P 2                            /* the step of the game's own size */
+static float taa_auto_r(int st, float v) {
+    const float t[TAA_AUTO_LAST + 1] = {v, v * 0.85f > 1.0f ? v * 0.85f : 1.0f, 1.0f, 0.9f, 0.8f, 0.75f};
+    return t[st < 0 ? 0 : st > TAA_AUTO_LAST ? TAA_AUTO_LAST : st];
+}
 static float rs_scale(void) {
     if (g_rs < 0) {
         const char *e = getenv("WT_VK_SCALE");
@@ -1446,8 +1453,8 @@ static float rs_scale(void) {
 #ifdef WT_IOS
         {   int k = rs_auto_kind(), st = k && k == g_auto_kind ? g_auto_step : 0;
             /* TAA auto: under the game's size from step 1 (stores into kept images are drawn again at full size, issue 147) */
-            static const float taa[4] = {1.0f, 0.9f, 0.8f, 0.75f}, dyn[4] = {1.0f, 0.9f, 0.8f, 0.7f};
-            if (k == 1 && v >= 1.0f && fsr_ratio(g_rs_mode) > 1.0f) g_rs_r = taa[st];
+            static const float dyn[4] = {1.0f, 0.9f, 0.8f, 0.7f};
+            if (k == 1 && v >= 1.0f && fsr_ratio(g_rs_mode) > 1.0f) g_rs_r = taa_auto_r(st, v);
             else if (k == 2 && st) {               /* enlarged by FSR 1 (EASU + sharpening) */
                 g_rs_mode = 21;
                 g_rs_r = v * dyn[st] >= 1.0f ? v * dyn[st] : v < 1.0f ? v : 1.0f;
@@ -8271,7 +8278,8 @@ static void rs_auto_tick(void) {
 #ifdef WT_IOS
     int pcmenu_is_open(void);
     static LONG64 last, since, fq; static double sum, ns0, wait = 20.0; static int n, slow, skip;
-    static const float taa[4] = {1.0f, 0.9f, 0.8f, 0.75f}, dyn[4] = {1.0f, 0.9f, 0.8f, 0.7f};
+    static const float dyn[4] = {1.0f, 0.9f, 0.8f, 0.7f};
+    static int went_up;
     LONG64 now = tk();
     if (!fq) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); fq = f.QuadPart; }
     double ms = last ? (double)(now - last) * 1000.0 / (double)fq : 0.0; last = now;
@@ -8288,18 +8296,28 @@ static void rs_auto_tick(void) {
     double avg = sum / n, gpu = g_ts_on > 0 ? (g_ts_ns - ns0) / 1e6 / (double)n : 0.0, held = (double)(now - since) / (double)fq;
     sum = 0.0; n = 0; ns0 = g_ts_ns;
     if (skip > 0) { skip--; return; }
-    const float *share = k == 1 ? taa : dyn;
-    int to = g_auto_step;
-    if (gfx_options()->frame_gen && !g_fg_hold) slow = 0;      /* (generation gives way first: fg_hold_update) */
-    else if (avg > 17.4 && avg < 30.0) {
-        if (++slow >= 2 && to < 3) { to++; wait = held < 5.0 && wait < 60.0 ? wait * 2.0 : held < 5.0 ? 120.0 : 20.0; }
+    float v = gfx_options()->scale > 1.0f ? gfx_options()->scale : 1.0f;
+    int to = g_auto_step, last_step = k == 1 ? TAA_AUTO_LAST : 3;
+    /* generation gives way before the size goes under 900p (fg_hold_update); above it the size gives way first */
+    int fg_first = gfx_options()->frame_gen && !g_fg_hold && !(k == 1 && to < TAA_AUTO_900P);
+    if (avg > 17.4 && avg < 30.0) {
+        if (fg_first) slow = 0;
+        else if (++slow >= 2 && to < last_step) {
+            to++;
+            if (went_up) wait = held < 5.0 ? (wait < 60.0 ? wait * 2.0 : 120.0) : 20.0;      /* (a step up that failed; steps down in a row do not count) */
+            went_up = 0;
+        }
     } else {
         slow = 0;
-        if (to > 0 && held >= wait && avg <= 17.2 && !g_fg_hold && gpu * (share[to - 1] * share[to - 1]) / (share[to] * share[to]) < 15.0) to--;
+        if (to > 0 && held >= wait && avg <= 17.2 && !g_fg_hold) {
+            double grow = k == 1 ? taa_auto_r(to - 1, v) / taa_auto_r(to, v) : dyn[to - 1] / dyn[to];
+            if (gpu * grow * grow < 15.0) { to--; went_up = 1; }
+        }
     }
     if (to == g_auto_step) return;
     g_auto_step = to; slow = 0; skip = 2; since = now;
-    printf("nvn_vk_auto: %.1f ms a frame (GPU %.1f): %s at step %d, the scene at %.0f %%\n", avg, gpu, k == 1 ? "TAA auto" : "dynamic resolution", to, share[to] * 100.0f);
+    printf("nvn_vk_auto: %.1f ms a frame (GPU %.1f): %s at step %d, the scene at %.0f %%\n", avg, gpu, k == 1 ? "TAA auto" : "dynamic resolution", to,
+           (k == 1 ? taa_auto_r(to, v) / v : dyn[to]) * 100.0f);
     pass_end(); cmd_wait_all(); rs_apply();
 #endif
 }
