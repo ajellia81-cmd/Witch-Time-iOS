@@ -265,6 +265,10 @@ static const char *const k_default_ini =
 #ifdef WT_IOS
 ";   iOS: taa_quality by default (the scene drawn at the 1.5x-smaller size and the built-in TAA brings it up to the screen).\r\n"
 "upscaler = taa_quality\r\n"
+";   taa_auto: TAA whose scene size steps 100/90/80/75 % of 900p while the game is under 60.\r\n"
+"\r\n"
+"; dynamic_resolution = on | off      (only with upscaler = off): the scene steps down to 70 % while the game is under 60.\r\n"
+"dynamic_resolution = on\r\n"
 #else
 "upscaler = off\r\n"
 #endif
@@ -421,14 +425,14 @@ static void opt_path(char *out) {
     snprintf(tmp, sizeof tmp, "%s\\..\\config\\graphics.ini", exe);
     if (!_fullpath(out, tmp, MAX_PATH)) snprintf(out, MAX_PATH, "%s", tmp);
 }
-static const char *const k_upscaler[31] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
+static const char *const k_upscaler[32] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
                                            "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",      /* [witchtime] issue 190: 6 .. 10 (nvn_vk_dlss.c) */
                                            "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance",      /* [witchtime] 11 .. 15 (nvn_vk_fsr4.c) */
                                            "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",      /* [witchtime] 16 .. 20 (nvn_vk_xess.c) */
                                            "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance",      /* [witchtime] 21 .. 25 (nvn_vk_fsr.c FSR 1 EASU + RCAS) */
-                                           "taa", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance"};          /* [witchtime] issue 439: 26 .. 30 (nvn_vk_fsr.c built-in TAA / TAAU) */
+                                           "taa", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance", "taa_auto"};          /* [witchtime] issue 439: 26 .. 30 (nvn_vk_fsr.c built-in TAA / TAAU) */
 static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOptions.upscaler; an unknown value is off */
-    for (int i = 1; i < 31; i++) if (!_stricmp(v, k_upscaler[i])) return i;
+    for (int i = 1; i < 32; i++) if (!_stricmp(v, k_upscaler[i])) return i;
     return 0;
 }
 static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "warp") ? 3 : !_stricmp(v, "test") ? 4 : 0; }      /* (on: by frame_generator, below) */      /* [witchtime] GfxOptions.frame_gen (test: WT_FRAMEGEN only, the real frame twice) */
@@ -494,6 +498,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "latency")) g_gfx_latency = !_stricmp(val, "lowest") ? 2 : !_stricmp(val, "low") ? 1 : 0;      /* track L1 (display.c latency_mode) */
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "frame_generation_shot")) o->fg_shot = 0;      /* always off when the app starts: a saved "on" is not taken (the pictures are taken on purpose) */
+        else if (!_stricmp(key, "dynamic_resolution")) o->no_dynres = !_stricmp(val, "off");      /* [witchtime] iOS */
         else if (!_stricmp(key, "film_grain")) o->no_film_grain = !_stricmp(val, "off");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "deband")) o->no_deband = !_stricmp(val, "off");      /* [witchtime] from Moon River #75 */
         else if (!_stricmp(key, "effects")) o->effects_reduced = !_stricmp(val, "reduced");      /* [witchtime] issue 434 */
@@ -528,7 +533,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
 #endif
 #ifdef WT_IOS
     /* [witchtime] iOS: only the upscalers that run here (FSR 1 and TAA, 21 .. 30) and Motion Warp; a value left in the file is not kept */
-    if (!(o->upscaler == 0 || (o->upscaler >= 21 && o->upscaler <= 30))) o->upscaler = upscaler_of("taa_quality");
+    if (!(o->upscaler == 0 || (o->upscaler >= 21 && o->upscaler <= 31))) o->upscaler = upscaler_of("taa_quality");
     /* the output is the iPhone's own pixels (2868x1320 = the screen's height / 900 of the game's 16:9 picture): the upscaler
      * makes that from the render size (TAA quality: 2/3 of it). The panel has no row for it here, so a value in the file
      * (1.0 from an older file) does not keep it at the game's 900 lines */
@@ -788,7 +793,7 @@ int gfx_option_set(const char *key, const char *val) {
     g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
     g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.overlay = t.overlay; g_opt.volume = t.volume;
     g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.hud_centre = t.hud_centre; g_opt.hud_upscale = t.hud_upscale;
-    g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.effects_reduced = t.effects_reduced; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
+    g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_dynres = t.no_dynres; g_opt.no_deband = t.no_deband; g_opt.effects_reduced = t.effects_reduced; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak;      /* [witchtime] nvn_vk_draw.c reads them at every present */
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);

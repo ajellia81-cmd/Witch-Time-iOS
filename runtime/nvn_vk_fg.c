@@ -611,7 +611,7 @@ static void fg_hold_update(LONG64 now, double ms) {
     double avg = sum / n, held = since ? (double)(now - since) / (double)dg_qpf() : 1e9;
     sum = 0.0; n = 0;
     if (DG.state) { g_fg_hold = 0; return; }                /* the diagnosis needs its pictures */
-    if (!g_fg_hold && avg > 17.4 && avg < 30.0) {
+    if (!g_fg_hold && avg > 17.4 && avg < 30.0 && !rs_auto_can_drop()) {      /* (a smaller scene first, where allowed) */
         wait = held < 3.0 ? (wait < 20.0 ? wait * 2.0 : 40.0) : 5.0;        /* (held: since the last resume) */
         g_fg_hold = 1; since = now;
         printf("nvn_vk_fg: %.1f ms a frame: generation paused (next try in %.0f s)\n", avg, wait);
@@ -912,7 +912,7 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
      * 120 Hz display frame generation stands aside as before (eva142's 60 exact steps a second, the 2-pass cadence). */
     int half = (int)(hz / 2.0 + 0.5);
     int need_up = mode != FG_TEST && mode != FG_WARP;
-    int fg_up = !need_up || (gfx_options()->upscaler >= 1 && (gfx_options()->upscaler <= 20 || (gfx_options()->upscaler >= 26 && gfx_options()->upscaler <= 30)));      /* vendor FG needs temporal upscaler MVs; Motion Warp runs with any upscaler */
+    int fg_up = !need_up || (gfx_options()->upscaler >= 1 && (gfx_options()->upscaler <= 20 || (gfx_options()->upscaler >= 26 && gfx_options()->upscaler <= 31)));      /* vendor FG needs temporal upscaler MVs; Motion Warp runs with any upscaler */
     int cap = mode && fg_able(mode) && fifo && half >= 60 && fg_up ? half : 0, paced = display_fg_cap(cap);
     if (!mode) { if (G.out.vt) { fg_free(); G.w = 0; } if (FW.nearest.vt) fgw_free_imgs(); return NULL; }
     if (mode != FG_WARP && FW.nearest.vt) fgw_free_imgs();

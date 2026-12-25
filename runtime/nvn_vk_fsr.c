@@ -443,7 +443,7 @@ static struct {
 } T;
 
 static int fsr_is_fsr1(int mode) { return mode >= 21 && mode <= 25; }
-static int fsr_is_taa(int mode) { return mode >= 26 && mode <= 30; }
+static int fsr_is_taa(int mode) { return mode >= 26 && mode <= 31; }
 static int fg_is_warp(void) { return gfx_options()->frame_gen == 3; }      /* FG_WARP (nvn_vk_fg.c) */
 static int fsr_want(void) { rs_scale(); return g_rs_mode >= 1 && (fsr_is_fsr1(g_rs_mode) ? F1.ok >= 0 : fsr_is_taa(g_rs_mode) ? (F.ok >= 0 && T.ok >= 0) : F.ok >= 0); }      /* the mode as latched with the scales (rs_scale) */
 static int fsr_temporal(void) { rs_scale(); return g_rs_mode >= 1 && !fsr_is_fsr1(g_rs_mode) && F.ok >= 0 && (!fsr_is_taa(g_rs_mode) || T.ok >= 0); }      /* temporal upscalers only (jitter, dither, temporal history) */
@@ -458,6 +458,7 @@ static int xess_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset)
 static void fg_scene(VTex *vd, int w, int h, int reset, const double mm[16], double jx, double jy); static void fg_shutdown(void);      /* nvn_vk_fg.c (issue 119) */
 static float fsr_ratio(int mode) {
     static const float k[6] = {1.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
+    if (mode == 31) mode = 27;      /* [witchtime] TAA auto: quality's ratio; rs_scale then picks the step's size */
     int is1 = fsr_is_fsr1(mode), is_taa = fsr_is_taa(mode);
     if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [witchtime] 6..10 DLSS, 11..15 FSR 4, 16..20 XeSS, 21..25 FSR 1, 26..30 TAA share the same 5 quality ranks */
     if (mode < 2 || mode > 5 || (is1 ? F1.ok < 0 : is_taa ? (F.ok < 0 || T.ok < 0) : (F.ok < 0 || F.no_fsr3))) return 1.0f;
@@ -1426,7 +1427,6 @@ static const uint8_t *fsr_mv_last(uint64_t addr, uint32_t size, int *why) {     
  * render thread that was a hitch a stage); until it is ready the stage's draws keep the camera's vector.
  * WT_FSR_MV=0: no velocity pass. */
 typedef struct { uint32_t id; VkFormat dfmt; volatile LONG state; VkPipeline p; uint32_t prev, vlay; } MvPipe;      /* [witchtime] vlay: the vertex layout in the pipeline (a GPU without dynamic vertex input), else 0 */
-static int g_fg_hold;                     /* [witchtime] nvn_vk_fg.c fg_pace: the game is under 60, no generated pictures for now */
 static int g_mvd_drawn, g_dg_noobj;      /* [witchtime] for nvn_vk_fg.c's diagnosis: the last pass's object draws; 1 = leave them out */      /* state: 0 free, 2 being made, 1 ready, -1 this stage has no previous position; prev: MxOut.prev_cbufs */
 typedef struct MvJob { struct MvJob *next; MvPipe *mp; uint32_t key[4], cdata_size; int code_len; uint8_t data[1]; } MvJob;      /* data: a copy of the code, then of its constants (the program may go) */
 static MvJob *g_mvj_head, **g_mvj_tail = &g_mvj_head;

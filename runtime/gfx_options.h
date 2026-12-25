@@ -27,6 +27,7 @@ typedef struct {
     float texture_lod_bias; /* [witchtime] the mip bias, -1 (0 = the game's own; no key since 2026-11-10); added to every sampler that uses
                              * mip maps (nvn_vk_draw.c sampler_get); env WT_TEXTURE_LOD_BIAS wins */
     int model_lod_high;     /* [witchtime] model_lod = game (0) | highest (1); game_shim_eh.c h_model_lod through WT_MODEL_LOD */
+    int no_dynres;          /* [witchtime] iOS: dynamic_resolution = on | off (with upscaler = off; nvn_vk_draw.c rs_auto_tick) */
     int no_film_grain;      /* [witchtime] film_grain = on (the game's own) | off; nvn_vk_m4.c stage_fx */
     int no_deband;          /* [witchtime] from Moon River #75: deband = on (default; off on Android) | off; nvn_vk_draw.c deband_want (env WT_DEBAND wins) */
     int effects_reduced;    /* [witchtime] issue 434: effects = game (0) | reduced (1); game_shim_eh.c h_effect_play through WT_EFFECTS */

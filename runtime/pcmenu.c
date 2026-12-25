@@ -132,7 +132,8 @@ typedef struct {
 /* [witchtime] iOS: the panel in Korean. Rows by their key (label, help); value names and the panel's own words by the English */
 static const char *const k_kr_rows[][3] = {
     {"film_grain", "필름 그레인", "게임의 움직이는 노이즈 효과예요. 끄면 깨끗한 화면이 되고, 가장자리 어둡게 하기(비네트)는 남아요."},
-    {"upscaler", "업스케일링", "게임 장면을 작게 그린 뒤 TAA로 화면 크기까지 키워요. 가장자리가 부드럽고 GPU 시간이 줄어요. 끄면 게임 원래 해상도로 그려요. 설정 패널을 닫으면 적용돼요."},
+    {"upscaler", "업스케일링", "게임 장면을 작게 그린 뒤 TAA로 화면 크기까지 키워요. 가장자리가 부드럽고 GPU 시간이 줄어요. TAA 자동은 60fps를 못 지키면 장면 크기를 더 줄여요. 끄면 게임 원래 해상도로 그리고, 아래에 동적 해상도 항목이 나와요. 설정 패널을 닫으면 적용돼요."},
+    {"dynamic_resolution", "동적 해상도", "업스케일링을 껐을 때만. 60fps를 못 지키면 장면 해상도를 70%까지 낮추고, 여유가 생기면 다시 올려요."},
     {"sharpness", "선명도", "렌더 해상도가 100%보다 낮을 때 확대한 장면을 선명하게 다듬어요. 너무 높이면 밝은 테두리와 노이즈가 보일 수 있어요."},
     {"frame_generation", "프레임 생성", "게임의 두 프레임 사이에 그림 한 장을 만들어 120Hz 화면에 120장을 보여줘요. 입력 지연이 반 프레임쯤 늘고 GPU가 더 일해요. 기본은 꺼짐: 게임 자체 60fps가 먼저예요."},
     {"aspect_ratio", "화면 비율", "고정: 게임 원래의 16:9. 해제: 아이폰 화면 모양 그대로, 양옆이 더 보여요. 다음 실행부터 적용돼요."},
@@ -168,7 +169,7 @@ static const char *const k_kr_words[][2] = {
     {"Block", "가드"}, {"Summon Cheshire", "체셔 소환"}, {"Not used", "쓰지 않음"},
     {"FSR 1", "FSR 1"}, {"FSR 1 Quality", "FSR 1 품질"}, {"FSR 1 Balanced", "FSR 1 균형"}, {"FSR 1 Performance", "FSR 1 성능"},
     {"FSR 1 Ultra Performance", "FSR 1 울트라 성능"}, {"TAA", "TAA"}, {"TAA Quality", "TAA 품질"}, {"TAA Balanced", "TAA 균형"},
-    {"TAA Performance", "TAA 성능"}, {"TAA Ultra Performance", "TAA 울트라 성능"}, {"Surround (5.1)", "서라운드 (5.1)"},
+    {"TAA Performance", "TAA 성능"}, {"TAA Ultra Performance", "TAA 울트라 성능"}, {"TAA Auto", "TAA 자동"}, {"Surround (5.1)", "서라운드 (5.1)"},
     {"Keep shape", "비율 유지"}, {"Stretch", "화면 채우기"},
     {"Press a button\xE2\x80\xA6", "버튼을 누르세요\xE2\x80\xA6"}, {"Press again to quit", "한 번 더 누르면 종료"},
     {"PC Settings", "설정"}, {"Graphics", "그래픽"}, {"Controls", "조작"}, {"Controls  \xE2\x80\xBA  Rebind buttons", "조작  \xE2\x80\xBA  버튼 다시 설정"},
@@ -222,8 +223,8 @@ static const Row k_rows[] = {
 #endif
      , "WT_UPSCALER", IOSD("taa_quality", "off"), A_SCALE, 0,
 #ifdef WT_IOS
-     {"off", "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance", "taa", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance"},
-     {"Off", "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance", "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance"}},      /* [witchtime] iOS: only what runs here (no DLSS, FSR 3 / 4 or XeSS on the phone) */
+     {"off", "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance", "taa", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance", "taa_auto"},
+     {"Off", "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance", "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance", "TAA Auto"}},      /* [witchtime] iOS: only what runs here (no DLSS, FSR 3 / 4 or XeSS on the phone) */
 #else
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
       "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",
@@ -233,6 +234,10 @@ static const Row k_rows[] = {
       "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance", "XeSS Native AA", "XeSS Quality", "XeSS Balanced", "XeSS Performance", "XeSS Ultra Performance",
       "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance",
       "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance"}},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
+#endif
+#ifdef WT_IOS
+    {"dynamic_resolution", "Dynamic resolution", "With upscaling off: while the game is under 60 fps the scene is drawn smaller (down to 70 %) and enlarged, back up when there is room.", NULL, "on", A_SCALE, 0,
+     {"on", "off"}, {"On", "Off"}},
 #endif
     {"sharpness", "Sharpness", ""
 #ifdef WT_IOS
@@ -379,7 +384,12 @@ int pcmenu_key_hidden(const char *key) {
 #endif
     return 0;
 }
-static int row_on(int i) { return g_shown[i] && g_page == (k_rows[i].apply == A_MOD ? 4 : k_rows[i].apply >= A_KB_RESET ? 3 :k_rows[i].apply >= A_CHAR ? 2 : k_rows[i].apply >= A_PROMPTS) && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
+static int dynres_hidden(int i) {                  /* [witchtime] the dynamic resolution row: only while upscaling is off */
+    if (strcmp(k_rows[i].key, "dynamic_resolution")) return 0;
+    for (int k = 0; k < NROW; k++) if (!strcmp(k_rows[k].key ? k_rows[k].key : "", "upscaler")) return g_cur[k] != 0;
+    return 0;
+}
+static int row_on(int i) { return !dynres_hidden(i) && g_shown[i] && g_page == (k_rows[i].apply == A_MOD ? 4 : k_rows[i].apply >= A_KB_RESET ? 3 :k_rows[i].apply >= A_CHAR ? 2 : k_rows[i].apply >= A_PROMPTS) && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
 static int row_count(int i) { if (k_rows[i].apply == A_BIND) return 16; int n = 0; while (n < ROW_VALUES && k_rows[i].val[n]) n++; return n; }
 static int find_val(int i, const char *v) {
     for (int k = 0; k < row_count(i); k++) {
