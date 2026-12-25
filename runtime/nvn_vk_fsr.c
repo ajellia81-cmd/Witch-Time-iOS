@@ -1426,6 +1426,7 @@ static const uint8_t *fsr_mv_last(uint64_t addr, uint32_t size, int *why) {     
  * render thread that was a hitch a stage); until it is ready the stage's draws keep the camera's vector.
  * WT_FSR_MV=0: no velocity pass. */
 typedef struct { uint32_t id; VkFormat dfmt; volatile LONG state; VkPipeline p; uint32_t prev, vlay; } MvPipe;      /* [witchtime] vlay: the vertex layout in the pipeline (a GPU without dynamic vertex input), else 0 */
+static int g_fg_hold;                     /* [witchtime] nvn_vk_fg.c fg_pace: the game is under 60, no generated pictures for now */
 static int g_mvd_drawn, g_dg_noobj;      /* [witchtime] for nvn_vk_fg.c's diagnosis: the last pass's object draws; 1 = leave them out */      /* state: 0 free, 2 being made, 1 ready, -1 this stage has no previous position; prev: MxOut.prev_cbufs */
 typedef struct MvJob { struct MvJob *next; MvPipe *mp; uint32_t key[4], cdata_size; int code_len; uint8_t data[1]; } MvJob;      /* data: a copy of the code, then of its constants (the program may go) */
 static MvJob *g_mvj_head, **g_mvj_tail = &g_mvj_head;
@@ -1565,7 +1566,7 @@ static MvPipe *fsr_mv_pipe(VStage *vs, VkFormat dfmt, uint32_t vlay) {
 static int fsr_mv_prepare(VStage *vs, int tess, MvPrep *o) {
     const Range *u = &R.ubo[0][11], *u3 = &R.ubo[0][0];
     g_mvd.open = 0;
-    if (!D.has_vids && !gfx_options()->frame_gen) return 0;      /* [witchtime] iOS: only for frame generation (the pass costs GPU time) */
+    if (!D.has_vids && (!gfx_options()->frame_gen || g_fg_hold)) return 0;      /* [witchtime] iOS: only for frame generation (the pass costs GPU time) */
     if (R.ncol || !(vs->cbufs >> 14 & 1) || !u->addr || u->size > MV_MAX_BLOCK || !fsr_need_mv() || !fsr_scene_depth()) return 0;
     int fresh = mv_note(&g_mv, u->addr, (uint32_t)u->size, P(u->addr)), why;
     const uint8_t *last = fsr_mv_last(u->addr, (uint32_t)u->size, &why);

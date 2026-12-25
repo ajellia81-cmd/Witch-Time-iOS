@@ -72,7 +72,7 @@ static void fg_blit(VTex *from, VTex *to) {        /* the same size, formats con
 static void fg_draw(VStage *fs) {
     static int log = -1;
     Tex *c = R.ncol ? R.col[0].tex : NULL;
-    if (!gfx_options()->frame_gen || !c || F.ran != F.frame || !wintex_is(c) || c->dead || !c->vk) return;      /* (F.ran: fsr_run ran in this frame, so it has a scene) */
+    if (!gfx_options()->frame_gen || !c || F.ran != F.frame || g_fg_hold || !wintex_is(c) || c->dead || !c->vk) return;      /* (F.ran: fsr_run ran in this frame, so it has a scene) */
     if (G.win_frame != F.frame || G.win != c) { G.win_frame = F.frame; G.win = c; G.win_draws = 0; }
     if (log < 0) { const char *e = getenv("WT_FG_HUDLOG"); log = e ? atoi(e) : 0; }      /* TEST: the draws into the window texture of that many scene frames */
     if (log > 0 && G.win_draws < 6) { printf("nvn_vk_fg: hudlog: frame %lld, draw %d into the window texture: fragment stage %u (%d samplers)\n", (long long)F.frame, G.win_draws, fs ? fs->id : 0u, fs ? fs->nsmp : 0); if (G.win_draws == 5) log--; }
@@ -600,6 +600,26 @@ static LONG64 dg_qpf(void) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); r
 static double dg_secs(void) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); return (double)(tk() - DG.t0) / (double)fq.QuadPart; }
 static int g_fg_late;                               /* [witchtime] this frame came late: its vectors span more time, the picture is not pushed on */
 static float dg_scale(void) { static const float m[4] = {0.5f, 0.5f, 0.0f, 0.5f}; return g_fg_late && !DG.phase ? 0.0f : m[DG.phase]; }
+/* A game under 60 with generation on shows a doubled, trailing picture: generation (and the object vector pass) stops until
+ * the game holds 60 again. A steady 30 (30 ms a frame and more) is what generation is for and keeps it. A try that fails at
+ * once doubles the wait before the next one. */
+static void fg_hold_update(LONG64 now, double ms) {
+    static double sum; static int n; static LONG64 since; static double wait = 5.0;
+    if (ms <= 0.0 || ms >= 100.0) return;
+    sum += ms < 34.0 ? ms : 34.0;
+    if (++n < 30) return;
+    double avg = sum / n, held = since ? (double)(now - since) / (double)dg_qpf() : 1e9;
+    sum = 0.0; n = 0;
+    if (DG.state) { g_fg_hold = 0; return; }                /* the diagnosis needs its pictures */
+    if (!g_fg_hold && avg > 17.4 && avg < 30.0) {
+        wait = held < 3.0 ? (wait < 20.0 ? wait * 2.0 : 40.0) : 5.0;        /* (held: since the last resume) */
+        g_fg_hold = 1; since = now;
+        printf("nvn_vk_fg: %.1f ms a frame: generation paused (next try in %.0f s)\n", avg, wait);
+    } else if (g_fg_hold && held >= wait && (avg <= 17.2 || avg >= 30.0)) {
+        g_fg_hold = 0; since = now;
+        printf("nvn_vk_fg: %.1f ms a frame: generation resumed\n", avg);
+    }
+}
 static void fg_pace(void) {                         /* once a generated picture: the time since the last one against the usual */
     static LONG64 last; static double usual; static int late, total;
     LONG64 now = tk(); double ms = last ? (double)(now - last) * 1000.0 / (double)dg_qpf() : 0.0; last = now;
@@ -607,6 +627,7 @@ static void fg_pace(void) {                         /* once a generated picture:
     if (ms > 0.0 && ms < 200.0) usual = usual > 0.0 ? usual * 0.9 + (ms < usual * 2.0 ? ms : usual * 2.0) * 0.1 : ms;
     late += g_fg_late;
     if (++total == 600) { printf("nvn_vk_fg: %d of the last 600 frames came late (usual %.1f ms): shown without motion\n", late, usual); late = total = 0; }
+    fg_hold_update(now, ms);
 }
 static void dg_update(void) {                       /* once a generated picture, before its passes are recorded or run */
     int on = gfx_fg_shot();
@@ -821,7 +842,8 @@ static void fg_m4_ngx(float out[16], const double m[16]) {      /* column-vector
 }
 /* fsr_run, once the frame's motion vectors are written and with the scene's depth read-only */
 static void fg_scene(VTex *vd, int w, int h, int reset, const double mm[16], double jx, double jy) {
-    if (!fg_mode()) return;
+    if (!fg_mode()) { g_fg_hold = 0; return; }
+    if (fg_mode() == FG_WARP) { fg_pace(); if (g_fg_hold) return; }      /* (no scene_frame: fg_make shows the real frame only) */
     G.scene_frame = F.frame; G.scene_w = w; G.scene_h = h; G.scene_reset = reset;
     const float *m = F.c3;
     double p[16], pi[16], mmi[16];
@@ -838,7 +860,7 @@ static void fg_scene(VTex *vd, int w, int h, int reset, const double mm[16], dou
     G.cam_aspect = m[16] > 0.0f && m[21] > 0.0f ? m[21] / m[16] : (h > 0 ? (float)w / (float)h : 16.0f / 9.0f);
     G.jitter[0] = F.k.jitterOffset[0]; G.jitter[1] = F.k.jitterOffset[1];
     if (fg_mode() == FG_FSR) fga_prepare(vd, w, h, reset);
-    else if (fg_mode() == FG_WARP) { fg_pace(); dg_update(); fgw_prepare(vd, w, h, reset); }
+    else if (fg_mode() == FG_WARP) { dg_update(); fgw_prepare(vd, w, h, reset); }
 }
 /* the timer thread: at G.due it posts the present of the kept real frame to the render thread */
 static DWORD WINAPI fg_timer(LPVOID arg) {
