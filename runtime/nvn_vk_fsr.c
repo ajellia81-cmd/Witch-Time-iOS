@@ -902,7 +902,7 @@ static void fsr1_scene_run(Tex *col, int fx) {
 /* vk_present2: spatial FSR 1 EASU (+ optional RCAS) from the window texture crop into tgt when upscaling to the display
  * (or sharpening at 1:1 when the scene pass did not already run RCAS). Returns 1 if written to tgt, 0 to fall back to blit. */
 static int fsr1_present(VTex *src, const int s4[4], VkImage tgt, const VkImageBlit *dst_blit, int restore_transfer_src) {
-    if (!fsr_is_fsr1(g_rs_mode) || F1.ok < 0 || !restore_transfer_src) return 0;      /* rs_reduce intermediates lack SAMPLED_BIT and only run on >2x downscale */
+    if ((!fsr_is_fsr1(g_rs_mode) && !g_taa_small) || F1.ok < 0 || !restore_transfer_src) return 0;      /* rs_reduce intermediates lack SAMPLED_BIT and only run on >2x downscale */
     int sw = s4[2], sh = s4[3];
     int dw = dst_blit->dstOffsets[1].x - dst_blit->dstOffsets[0].x;
     int dh = dst_blit->dstOffsets[1].y - dst_blit->dstOffsets[0].y;
@@ -1197,7 +1197,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     F.res_index = (F.res_index + 1) % 16;
     }
     F.out = FI_OUT;
-    if (gfx_options()->sharpness > 0.0f && fsr_pass_ensure(P_SHARP)) {         /* issue 119: after any of the three upscalers; the lobe's scale as FSR 2 has it, 2 stops down at 0 */
+    if (!g_taa_small && gfx_options()->sharpness > 0.0f && fsr_pass_ensure(P_SHARP)) {         /* issue 119: after any of the three upscalers; the lobe's scale as FSR 2 has it, 2 stops down at 0 */
         float u[4] = {exp2f(2.0f * gfx_options()->sharpness - 2.0f), (float)uw, (float)uh, 0.0f};
         F.cb_off[3] = fsr_ubo(u, sizeof u);
         fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);      /* DLSS's or FSR 4's write of FI_OUT */
@@ -1760,7 +1760,7 @@ static void fsr_present(void) {
     if (!fsr_need_mv() && F.img[FI_MV].vt) {
         vt_garbage(F.img[FI_MV].vt); memset(&F.img[FI_MV], 0, sizeof F.img[FI_MV]);
     }
-    if (!fsr_is_fsr1(g_rs_mode) && (F1.s_out.vt || F1.p_out.vt)) {
+    if (!fsr_is_fsr1(g_rs_mode) && !g_taa_small && (F1.s_out.vt || F1.p_out.vt)) {
         if (F1.s_out.vt) vt_garbage(F1.s_out.vt);
         if (F1.s_sharp.vt) vt_garbage(F1.s_sharp.vt);
         if (F1.p_out.vt) vt_garbage(F1.p_out.vt);

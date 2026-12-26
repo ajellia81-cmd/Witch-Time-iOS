@@ -1425,6 +1425,7 @@ static float g_rs_r = -1.0f;                        /* render scale: rs_scale() 
                                                        images at the game's pixels: a raster smaller than the game's leaves texels out) */
 static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4, 16 .. 20 XeSS, 21 .. 25 FSR 1, 26 .. 30 TAA / TAAU in the same order */
 static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
+static int g_taa_small;                             /* [witchtime] TAA enlarges to 80 % of the window: sharpened at the present, after the stretch */
 /* [witchtime] TAA auto (upscaler 31) and dynamic resolution (upscaler off, dynamic_resolution = on): the scene's size steps
  * down while the game is under 60 and back up with room (rs_auto_tick). Step 0 is TAA's size (the window's, as taa) / the full size. */
 static int g_fg_hold;                              /* (nvn_vk_fg.c fg_hold_update) */
@@ -1450,6 +1451,7 @@ static float rs_scale(void) {
          * targets' memory grows with the square of the scale and a failed vkAllocateMemory is fatal (vmem_alloc -> vkd_fail) */
         if (v > RS_MAX) v = RS_MAX;
         g_rs_mode = gfx_options()->upscaler;
+        g_taa_small = 0;
 #ifdef WT_IOS
         /* [witchtime] dynamic resolution: the whole picture is drawn smaller, the passes after the scene too, and only the
          * window is enlarged. Scaling the scene alone left those passes at the screen's size (logs 83d17208 / 0bed8ae5). */
@@ -1461,6 +1463,14 @@ static float rs_scale(void) {
         {   int k = rs_auto_kind(), st = k && k == g_auto_kind ? g_auto_step : 0;
             /* TAA auto: under the game's size from step 1 (stores into kept images are drawn again at full size, issue 147) */
             if (k == 1 && v >= 1.0f && fsr_ratio(g_rs_mode) > 1.0f) g_rs_r = taa_auto_r(st, v);
+            /* [witchtime] TAA quality and TAA auto from step TAA_AUTO_900P: TAA enlarges to 80 % of the window only, so it and the
+             * passes after the scene are drawn over 36 % fewer pixels; the window's pass stretches the rest. The scene's size is
+             * unchanged. */
+            if (g_rs_mode >= 27 && g_rs_mode <= 31 && fsr_ratio(g_rs_mode) > 1.0f && v > 1.0f && !(k == 1 && st < TAA_AUTO_900P)) {
+                float out = v * 0.8f;
+                v = out > g_rs_r ? out : g_rs_r;
+                g_taa_small = 1;
+            }
         }
 #endif
         MemoryBarrier();                            /* the workers read RS_ON: both scales before g_rs says they are made */
