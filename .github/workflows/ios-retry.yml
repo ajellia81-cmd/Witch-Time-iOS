@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Runs a build again when GitHub never gave it a macOS machine ("The job was not acquired by Runner").
-# A build that got a machine and then failed is NOT run again. At most 20 attempts (about 5 hours).
+# A build that got a machine and then failed is NOT run again. No limit on attempts: GitHub allows 50 runs of one build,
+# so after 45 a new build of main (ipa, macos-15) is started; and a job lasts 6 hours, so before that this workflow
+# starts itself again to go on watching. To stop it, cancel the "iOS build retry" run.
 name: iOS build retry
 
 on:
@@ -32,16 +34,30 @@ jobs:
     steps:
       - name: Watch the build and run it again while no machine takes it
         run: |
+          fresh() {      # a new build in place of one GitHub will not run again
+            gh workflow run ios.yml -R "$REPO" --ref main -f mode=ipa -f runner=macos-15 || return 1
+            sleep 30
+            new=$(gh api "repos/$REPO/actions/workflows/ios.yml/runs?event=workflow_dispatch&per_page=1" --jq '.workflow_runs[0].id') || return 1
+            [ -n "$new" ] && [ "$new" != "$RUN_ID" ] || return 1
+            echo "a new build: run $new"; RUN_ID=$new; refused=0
+          }
+          refused=0
           while true; do
+            if [ "$SECONDS" -gt 20000 ]; then
+              gh workflow run ios-retry.yml -R "$REPO" --ref main -f run_id="$RUN_ID" && { echo "handed over to a new watcher"; exit 0; }
+            fi
             job=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --jq '.jobs[0] | "\(.id // "") \(.status) \(.run_attempt) \(.runner_name // "")"') || { sleep 60; continue; }
             read -r id status attempt runner <<< "$job"
             if [ -n "$runner" ]; then echo "a machine took attempt $attempt ($runner): done"; exit 0; fi
             if [ "$status" != completed ]; then sleep 60; continue; fi
-            if ! gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then
+            notes=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message') || { sleep 60; continue; }
+            if ! grep -q "not acquired by Runner" <<< "$notes"; then
               echo "ended for another reason (or cancelled by hand): not run again"; exit 0
             fi
-            if [ "$attempt" -ge 20 ]; then echo "20 attempts without a machine: giving up"; exit 1; fi
-            echo "$(date -u +%H:%M) attempt $attempt got no machine: running it again"
-            gh run rerun "$RUN_ID" -R "$REPO" || echo "rerun refused, trying again later"
+            echo "$(date -u +%H:%M) run $RUN_ID attempt $attempt got no machine"
+            if [ "$attempt" -ge 45 ] || [ "$refused" -ge 5 ]; then fresh || echo "no new build yet, trying again later"
+            elif gh run rerun "$RUN_ID" -R "$REPO"; then refused=0
+            else refused=$((refused + 1)); echo "rerun refused, trying again later"
+            fi
             sleep 90
           done
