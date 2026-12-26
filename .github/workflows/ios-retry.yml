@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Runs a build again when GitHub never gave it a macOS machine ("The job was not acquired by Runner").
 # A build that got a machine and then failed is NOT run again. No limit on attempts: GitHub allows 50 runs of one build,
-# so after 45 a new build of main (ipa, macos-15) is started; and a job lasts 6 hours, so before that this workflow
+# so after 45 a new build of main (ipa, macos-15-intel) is started; and a job lasts 6 hours, so before that this workflow
 # starts itself again to go on watching. To stop it, cancel the "iOS build retry" run.
 name: iOS build retry
 
@@ -35,7 +35,7 @@ jobs:
       - name: Watch the build and run it again while no machine takes it
         run: |
           fresh() {      # a new build in place of one GitHub will not run again
-            gh workflow run ios.yml -R "$REPO" --ref main -f mode=ipa -f runner=macos-15 || return 1
+            gh workflow run ios.yml -R "$REPO" --ref main -f mode=ipa -f runner=macos-15-intel || return 1
             sleep 30
             new=$(gh api "repos/$REPO/actions/workflows/ios.yml/runs?event=workflow_dispatch&per_page=1" --jq '.workflow_runs[0].id') || return 1
             [ -n "$new" ] && [ "$new" != "$RUN_ID" ] || return 1
