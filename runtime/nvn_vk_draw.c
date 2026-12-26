@@ -8605,6 +8605,27 @@ swap: ;
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
         double k = 1000.0 / (double)fq.QuadPart / 300.0;
         if (g_ts_on > 0) { static double ts_last; static LONG64 n_last; printf("nvn_vk_gpu: frames %lld..%lld: GPU time %.2f ms per frame (first to last command of %lld command buffers finished in the window)\n", (long long)frame - 300, (long long)frame, (g_ts_ns - ts_last) / 1e6 / 300.0, (long long)(g_ts_n - n_last)); ts_last = g_ts_ns; n_last = g_ts_n; }
+#ifdef WT_IOS
+        if (g_pt_on > 0) {                                     /* the same window, kind by kind: all of them slower = a slower GPU clock, one of them = the scene */
+            static double was[PT_KINDS]; static LONG64 frames_was;
+            double d[PT_KINDS], cmp = 0, rest = 0, tot = 0; LONG64 nf = g_pt_frames - frames_was; frames_was = g_pt_frames;
+            for (int i = 0; i < g_pt_nkind; i++) { d[i] = g_pt_ns[i] - was[i]; was[i] = g_pt_ns[i]; tot += d[i]; if (g_pt_kind[i].what == 1) { cmp += d[i]; d[i] = 0; } }
+            if (nf > 0) {
+                double m = 1e6 * (double)nf;
+                printf("nvn_vk_passwin: frames %lld..%lld (%lld counted), ms/frame: all %.2f, compute %.2f", (long long)frame - 300, (long long)frame, (long long)nf, tot / m, cmp / m);
+                for (int n = 0; n < 7; n++) {
+                    int b = -1;
+                    for (int i = 0; i < g_pt_nkind; i++) if (d[i] > 0 && (b < 0 || d[i] > d[b])) b = i;
+                    if (b < 0 || d[b] / m < 0.1) break;
+                    PtKind *q = &g_pt_kind[b];
+                    printf(" | %s %dx%d 0x%x%s %.2f", q->what == 2 ? "present" : "pass", q->w, q->h, q->cf, q->depth ? "+d" : "", d[b] / m);
+                    d[b] = 0;
+                }
+                for (int i = 0; i < g_pt_nkind; i++) rest += d[i];
+                printf(" | rest %.2f\n", rest / m);
+            }
+        }
+#endif
         printf("nvn_vk_perf: frames %lld..%lld ms/frame: batch replay %.2f (of it: dispatch %.2f, draw preparation %.2f, pipelines %.2f, shader modules %.2f), wait for the GPU %.2f, copy-back %.2f (waiting at batch start %.2f), present %.2f | per frame: %.1f dispatches, %.0f descriptor sets allocated, %.0f reused, %.1f submissions | pipelines not made ahead so far: %lld | holds so far: %lld, %.1f ms, longest %.1f ms\n",
                (long long)frame - 300, (long long)frame, (double)(g_tm[3] - last[3]) * k, (double)(g_tm[2] - last[2]) * k, (double)(g_tm[8] - last[8]) * k, (double)(g_tm[5] - last[5]) * k, (double)(g_tm[6] - last[6]) * k,
                (double)(g_tm[0] - last[0]) * k, (double)(g_tm[1] - last[1]) * k, (double)(g_tm[7] - last[7]) * k, (double)(g_tm[4] - last[4]) * k, (double)(R.dispatches - last_disp) / 300.0, (double)(R.sets - last_sets) / 300.0, (double)(R.sets_reused - last_reused) / 300.0, (double)(R.flushes - last_flush) / 300.0, (long long)g_pipe_miss,
