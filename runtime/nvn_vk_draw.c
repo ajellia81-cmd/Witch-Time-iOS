@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include <math.h>
 #include "tex_decode.h"
+#include "ib_rewrite.h"                             /* upstream Affogato #24: 8-bit indices as 16-bit ones */
 void rpt_begin(void); void rpt_end(void); int rpt_printf(const char *fmt, ...);     /* hostrt.c: [Recomps#1] the reports in one write each */
 static int have_targets_live(void);
 static void cbrb_flush_cmd(void);
@@ -174,7 +175,7 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     vkGetPhysicalDeviceFeatures2(V.gpu, &D.f2);                    /* every supported feature of these structures is enabled */
     if (!D.f13.dynamicRendering) D.use_rp = 1;
     D.has_vids = D.has_vids && D.vids.vertexInputDynamicState; D.has_cbc = D.has_cbc && D.cbc.customBorderColors && D.cbc.customBorderColorWithoutFormat;
-    D.has_pv = D.has_pv && D.pv.provokingVertexLast; D.has_iu8 = D.has_iu8 && D.iu8.indexTypeUint8; D.has_plr = D.has_plr && D.plr.primitiveTopologyListRestart;
+    D.has_pv = D.has_pv && D.pv.provokingVertexLast; D.has_iu8 = D.has_iu8 && D.iu8.indexTypeUint8 && D.drv.driverID != VK_DRIVER_ID_MOLTENVK;      /* MoltenVK: widened here (ib_wide) */ D.has_plr = D.has_plr && D.plr.primitiveTopologyListRestart;
     D.has_fault = D.has_fault && D.fault.deviceFault; D.fault.deviceFaultVendorBinary = VK_FALSE;      /* (the binary dump is not read: not asked for) */
     /* session 4: blend / mask / polygon / multisample state out of the pipeline key, only when the GPU has ALL of these (else all stay in the key) */
     D.has_eds3 = D.has_eds3 && D.eds3.extendedDynamicState3ColorBlendEnable && D.eds3.extendedDynamicState3ColorBlendEquation && D.eds3.extendedDynamicState3ColorWriteMask && D.eds3.extendedDynamicState3PolygonMode &&
@@ -4832,6 +4833,18 @@ static const uint8_t *indirect_src(uint64_t addr, uint64_t size) {
     cpu_read_sync(addr, size);
     return P(addr);
 }
+/* Upstream Affogato #24: 8-bit indices for a driver that does not take them as they are (MoltenVK), as 16-bit ones in the
+ * stream ring. Called before draw_prepare, as buf_ref is: a ring wrap submits. */
+static LONG64 g_iu8_draws;
+static void ib_wide(uint64_t addr, uint64_t count, unsigned prim, BufRef *ib) {
+    int rst = R.restart && ((D.has_plr && !(g_vk_test & 16)) || prim == 3 || prim == 5 || prim == 6);      /* as draw_prepare enables it */
+    const uint8_t *src = indirect_src(addr, count);      /* from where the draw's indices are: guest memory or a CB */
+    ib->zero = 0; ib->size = count * 2;
+    ib->off = ring_raw(NULL, count * 2);
+    ib->buf = R.ring_gpu;
+    ib_rewrite((uint8_t *)R.ring_mem.map + ib->off, src, 0, count, 0, rst);
+    if (!g_iu8_draws++) printf("nvn_vk: the game draws with 8-bit indices: rewritten as 16-bit ones\n");
+}
 /* [witchtime] issues 132, 133: B3 culls on the GPU. Each object is an indirect draw of at most one record kept in guest memory,
  * and a compute dispatch of the same batch writes its count (0 or 1) into a buffer the CPU cleared at the start of the frame.
  * Reading that count on the CPU (indirect_src) made the render thread wait for everything the GPU had queued, the previous
@@ -6958,16 +6971,17 @@ static void exec(const Cmd *m, int depth) {
         unsigned t = (unsigned)a[1] < 3 ? (unsigned)a[1] : 1;
         int count = (int)a[2];
         if (count <= 0 || !a[3]) { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), 0, m, 0, NULL); R.frame_skipped++; nvn_front_count(1, 1); break; }
-        if (t == 0 && !D.has_iu8) { nvn_vk_missing("8-bit indices on a GPU without VK_EXT_index_type_uint8"); break; }
+        int wide = t == 0 && !D.has_iu8;
         BufRef ib;
         VRes *ikept = NULL;
         uint64_t ib_bytes = (uint64_t)count << t;
-        if (vrc_ib && vrc_use() && !vrc_cb_touch(a[3], ib_bytes)) ikept = vrc_ref(a[3], ib_bytes, &ib);
+        if (wide) ib_wide(a[3], (uint64_t)count, (unsigned)a[0], &ib);
+        else if (vrc_ib && vrc_use() && !vrc_cb_touch(a[3], ib_bytes)) ikept = vrc_ref(a[3], ib_bytes, &ib);
         else buf_ref(a[3], ib_bytes, (uint64_t)1 << t, &ib);    /* before the draw is prepared: a ring wrap submits */
         if (ikept) ikept->busy = R.serial + 2;
         { int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * 8; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } shlog_draw(ok, m, 1); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         if (ikept) ikept->busy = R.serial + 1;
-        VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+        VkIndexType it = t == 0 && !wide ? VK_INDEX_TYPE_UINT8_EXT : t <= 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
         if (!dsh_on() || !g_dsh_ib_ok || g_dsh_ib != ib.buf || g_dsh_iboff != ib.off || g_dsh_it != it) {
             vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it);
             g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; g_dsh_sent++;
@@ -6980,7 +6994,8 @@ static void exec(const Cmd *m, int depth) {
         primlog_add(1, (uint64_t)count * (a[6] ? a[6] : 1));
         R.frame_draws++; g_cmd_draws++; nvn_front_count(0, 1);
         if (rs_store_low()) {                      /* [witchtime] issue 147; the indices again: the draw's preparation may have wrapped the ring */
-            buf_ref(a[3], ib_bytes, (uint64_t)1 << t, &ib);
+            if (wide) ib_wide(a[3], (uint64_t)count, (unsigned)a[0], &ib);
+            else buf_ref(a[3], ib_bytes, (uint64_t)1 << t, &ib);
             int ok = draw_prepare((unsigned)a[0]);
             if (ok) { vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it); g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; vkCmdDrawIndexed(R.cmd, (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], (uint32_t)a[5]); g_cmd_draws++; }
             rs_store_done(ok);
@@ -6996,7 +7011,7 @@ static void exec(const Cmd *m, int depth) {
         if (!stride) stride = sz;
         if (a[6] & 2) memcpy(&param, blob, 8);
         if (!a[3] || !n || (elements && !a[2])) break;
-        if (elements && t == 0 && !D.has_iu8) { nvn_vk_missing("8-bit indices on a GPU without VK_EXT_index_type_uint8"); break; }
+        int wide = elements && t == 0 && !D.has_iu8;      /* the indices are rewritten from the records' range: records on the CPU */
         uint64_t span = (uint64_t)(n - 1) * stride + sz, ext = 0;
         CB *countbuf = (a[6] & 2) && param ? gpu_written_buffer(param, 4) : NULL;
         int gcount = countbuf != NULL, have_count = 0;
@@ -7015,7 +7030,7 @@ static void exec(const Cmd *m, int depth) {
                 if (n == 1) { have_count = 1; gcount = 0; g_count_direct++; }
             }
         }
-        int grecs = gpu_written(a[3], span) && (n == 1 || (D.f2.features.multiDrawIndirect && !(stride & 3) && stride >= sz)) && (!elements || index_extent(a[2], &ext));      /* the records compute wrote: the GPU reads them, the whole index buffer bound */
+        int grecs = !wide && gpu_written(a[3], span) && (n == 1 || (D.f2.features.multiDrawIndirect && !(stride & 3) && stride >= sz)) && (!elements || index_extent(a[2], &ext));      /* the records compute wrote: the GPU reads them, the whole index buffer bound */
         if (g_gpucount == 2 && grecs && gcount) grecs = 0;      /* the stand-in changes the records in the ring: records compute wrote with a count compute wrote stay on the CPU (the line after next) */
         if (gpu_written(a[3], span) && !grecs) g_gr_noext++;
         if (gcount && !grecs && (cb_overlap(a[3], span) || (n != 1 && !recs_bounded(a[3], n, stride, sz, elements, a[2], t)))) gcount = 0;      /* compute wrote the records and the CPU reads them (it waits): the count with them; or a record past the count names indices outside the buffer */
@@ -7038,7 +7053,8 @@ static void exec(const Cmd *m, int depth) {
             static int vrc_ib = -1;
             if (vrc_ib < 0) { const char *e = getenv("WT_VK_VRC_IB"); vrc_ib = e ? atoi(e) : 1; }
             uint64_t ib_addr = a[2] + (lo << t), ib_bytes = (hi - lo) << t;
-            if (vrc_ib && vrc_use() && !vrc_cb_touch(ib_addr, ib_bytes)) ikept = vrc_ref(ib_addr, ib_bytes, &ib);
+            if (wide) ib_wide(ib_addr, ib_bytes, (unsigned)a[0], &ib);      /* t 0: bytes = indices */
+            else if (vrc_ib && vrc_use() && !vrc_cb_touch(ib_addr, ib_bytes)) ikept = vrc_ref(ib_addr, ib_bytes, &ib);
             else buf_ref(ib_addr, ib_bytes, (uint64_t)1 << t, &ib);      /* before the draw is prepared: a ring wrap submits */
             if (ikept) ikept->busy = R.serial + 2;
         }
@@ -7060,7 +7076,7 @@ static void exec(const Cmd *m, int depth) {
         if (!ok) { R.frame_skipped += n; nvn_front_count(1, n); break; }
         if (ikept) ikept->busy = R.serial + 1;
         if (elements) {
-            VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+            VkIndexType it = t == 0 && !wide ? VK_INDEX_TYPE_UINT8_EXT : t <= 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
             if (!dsh_on() || !g_dsh_ib_ok || g_dsh_ib != ib.buf || g_dsh_iboff != ib.off || g_dsh_it != it) {
                 vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it);
                 g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; g_dsh_sent++;

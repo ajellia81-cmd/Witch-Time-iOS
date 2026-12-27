@@ -97,6 +97,9 @@ fi
 run_test achievements \
     '"$CC" -O2 -Wall -I runtime -I runtime/third_party/rl_achievements/include -I runtime/third_party/rl_achievements/third_party/cjson -I runtime/third_party/rl_achievements/third_party/rcheevos/include -I runtime/third_party/rl_achievements/third_party/rcheevos/src -DRC_DISABLE_LUA "-D__declspec(x)=" -DWT_VERSION="\"v0.15.0\"" tests/achievements_test.c runtime/third_party/rl_achievements/src/rl_achievements.c runtime/third_party/rl_achievements/third_party/cjson/cJSON.c runtime/third_party/rl_achievements/third_party/rcheevos/src/runtime/*.c runtime/third_party/rl_achievements/third_party/rcheevos/src/util/*.c -lm -o "$TMP/achievements_test" && "$TMP/achievements_test"'
 
+run_test ib_rewrite \
+    '"$CC" -O2 -Wall -I runtime tests/ib_rewrite_test.c -o "$TMP/ib_rewrite_test" && "$TMP/ib_rewrite_test"'
+
 run_test plat_hash \
     '"$CC" -O2 -Wall -I runtime tests/plat_hash_test.c -lcrypto -o "$TMP/plat_hash_test" && "$TMP/plat_hash_test"'
 

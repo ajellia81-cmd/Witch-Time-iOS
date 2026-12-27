@@ -254,23 +254,28 @@ static const char k_fsr1_rcas[] =
     "  float a = texelFetch(src, clamp(sp, ivec2(u.con1.xy), ivec2(u.con1.zw)), 0).a;\n"
     "  imageStore(dst, p, vec4(c, a));\n}\n";
 
-/* [witchtime] issue 439: lightweight single-pass built-in TAA / TAAU.
+/* [witchtime] issue 439: UE4-style single-pass built-in TAA / TAAU.
  * Dispatches over the output size (uw x uh), reusing the runtime's Halton jitter, camera + per-object motion vectors
- * (FI_MV), and 13-phase dither rotation. Tonemapped YCoCg neighborhood variance clipping with closest-depth MV dilation,
- * 5-tap Catmull-Rom history sampling in tonemapped space, and adaptive blend factor. */
+ * (FI_MV), and 13-phase dither rotation:
+ * - Reversible Karis max3 HDR tonemap (0 <= max3(tm(c)) < 1, never crushes saturated HDR highlights).
+ * - Zero spatial pre-blur at native 1:1; output-pixel-space Blackman-Harris kernel when upscaling (TAAU).
+ * - Zero-blur texelFetch history when static, 5-tap Catmull-Rom in max3 tonemapped space when moving.
+ * - Motion-adaptive YCoCg variance clipping + per-pixel UE4 HistoryWeight accumulation in T.w[0..1]. */
 static const char k_taa_resolve[] =
     "#version 450\n#extension GL_EXT_samplerless_texture_functions : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
     "layout(set = 0, binding = 0) uniform texture2D src_col;\n"
     "layout(set = 0, binding = 1) uniform texture2D src_depth;\n"
     "layout(set = 0, binding = 2) uniform texture2D src_mv;\n"
     "layout(set = 0, binding = 3) uniform texture2D hist_col;\n"
-    "layout(set = 0, binding = 4, rgba16f) writeonly uniform image2D dst_col;\n"
-    "layout(set = 0, binding = 5, std140) uniform U { vec4 size; vec4 inv; vec4 param; } u;\n"
-    "layout(set = 0, binding = 6) uniform sampler s_lin;\n"
+    "layout(set = 0, binding = 4) uniform texture2D hist_w_tex;\n"
+    "layout(set = 0, binding = 5, rgba16f) writeonly uniform image2D dst_col;\n"
+    "layout(set = 0, binding = 6, r16f) writeonly uniform image2D dst_w;\n"
+    "layout(set = 0, binding = 7, std140) uniform U { vec4 size; vec4 inv; vec4 param; } u;\n"
+    "layout(set = 0, binding = 8) uniform sampler s_lin;\n"
     "vec3 sanitize(vec3 c) { return (any(isnan(c)) || any(isinf(c))) ? vec3(0.0) : max(c, vec3(0.0)); }\n"
-    "float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
-    "vec3 tm(vec3 c) { return c / (1.0 + luma(c)); }\n"
-    "vec3 inv_tm(vec3 c) { return c / max(1.0 - luma(c), 1.0 / 65504.0); }\n"
+    "float peak3(vec3 c) { return max(c.r, max(c.g, c.b)); }\n"
+    "vec3 tm(vec3 c) { return c / (1.0 + peak3(c)); }\n"
+    "vec3 inv_tm(vec3 c) { return c / max(1.0 - peak3(c), 1.0 / 65504.0); }\n"
     "vec3 rgb2ycocg(vec3 c) { return vec3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }\n"
     "vec3 ycocg2rgb(vec3 c) { float t = c.x - c.z; return vec3(t + c.y, c.x + c.z, t - c.y); }\n"
     "vec3 clip_aabb(vec3 vmin, vec3 vmax, vec3 p) {\n"
@@ -289,17 +294,19 @@ static const char k_taa_resolve[] =
     "  c += tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t3.x, t12.y), 0.0).rgb)) * (w3.x * w12.y);\n"
     "  c += tm(sanitize(textureLod(sampler2D(hist_col, s_lin), vec2(t12.x, t3.y), 0.0).rgb)) * (w12.x * w3.y);\n"
     "  float ws = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;\n"
-    "  return clamp(c / max(ws, 1e-6), vec3(0.0), vec3(0.9999));\n}\n"
+    "  return clamp(c / max(ws, 1e-6), vec3(0.0), vec3(0.99998));\n}\n"
     "void main() {\n"
     "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
     "  if (p.x >= int(u.size.z) || p.y >= int(u.size.w)) return;\n"
     "  ivec2 smax = ivec2(u.size.xy) - 1;\n"
+    "  vec2 scale = u.size.zw * u.inv.xy;\n"
+    "  bool upscaling = (scale.x > 1.01 || scale.y > 1.01);\n"
     "  vec2 out_uv = (vec2(p) + 0.5) * u.inv.zw;\n"
     "  vec2 src_pos = out_uv * u.size.xy - 0.5, jit_pos = src_pos + u.param.xy;\n"
-    "  ivec2 base_ip = clamp(ivec2(floor(src_pos + 0.5)), ivec2(0), smax);\n"
+    "  ivec2 base_ip = clamp(ivec2(floor(jit_pos + 0.5)), ivec2(0), smax);\n"
     "  vec3 m1 = vec3(0.0), m2 = vec3(0.0), nmin = vec3(1e9), nmax = vec3(-1e9), cmin = vec3(1e9), cmax = vec3(-1e9);\n"
-    "  vec3 curr_sum = vec3(0.0), center_tc = vec3(0.0);\n"
-    "  float curr_w = 0.0, min_d = 2.0;\n"
+    "  vec3 hr_sum = vec3(0.0), lr_sum = vec3(0.0), center_tc = vec3(0.0);\n"
+    "  float hr_w = 0.0, lr_w = 0.0, min_d = 2.0;\n"
     "  ivec2 best_ip = base_ip;\n"
     "  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {\n"
     "    ivec2 q = clamp(base_ip + ivec2(dx, dy), ivec2(0), smax);\n"
@@ -311,36 +318,59 @@ static const char k_taa_resolve[] =
     "    nmin = min(nmin, ycc); nmax = max(nmax, ycc);\n"
     "    if (dx == 0 || dy == 0) { cmin = min(cmin, ycc); cmax = max(cmax, ycc); }\n"
     "    if (dx == 0 && dy == 0) center_tc = tc;\n"
-    "    vec2 off = vec2(q) - jit_pos;\n"
-    "    float w = exp(-2.29 * dot(off, off));\n"
-    "    curr_sum += tc * w; curr_w += w;\n"
+    "    if (upscaling) {\n"
+    "      vec2 d_lr = vec2(q) - jit_pos;\n"
+    "      float w_lr = exp(-2.29 * dot(d_lr, d_lr));\n"
+    "      lr_sum += tc * w_lr; lr_w += w_lr;\n"
+    "      vec2 d_hr = d_lr * scale;\n"
+    "      float r2 = dot(d_hr, d_hr);\n"
+    "      if (r2 < 1.5) { float w_hr = exp(-3.0 * r2); hr_sum += tc * w_hr; hr_w += w_hr; }\n"
+    "    }\n"
     "  }\n"
-    "  vec3 curr_tc = curr_w > 1e-6 ? curr_sum / curr_w : center_tc;\n"
+    "  vec3 curr_tc;\n"
+    "  float sample_w;\n"
+    "  if (!upscaling) {\n"
+    "    curr_tc = tm(sanitize(texelFetch(src_col, clamp(p, ivec2(0), smax), 0).rgb));\n"
+    "    sample_w = 1.0;\n"
+    "  } else {\n"
+    "    curr_tc = hr_w > 0.05 ? (hr_sum / hr_w) : (lr_w > 1e-6 ? lr_sum / lr_w : center_tc);\n"
+    "    sample_w = clamp(hr_w, 0.0, 1.0);\n"
+    "  }\n"
     "  vec3 curr_ycc = rgb2ycocg(curr_tc);\n"
     "  vec2 mv = texelFetch(src_mv, best_ip, 0).xy;\n"
     "  if (any(isnan(mv)) || any(isinf(mv))) mv = vec2(0.0);\n"
     "  vec2 prev_uv = out_uv + mv;\n"
     "  if (u.param.z > 0.5 || prev_uv.x < 0.0 || prev_uv.x > 1.0 || prev_uv.y < 0.0 || prev_uv.y > 1.0) {\n"
-    "    imageStore(dst_col, p, vec4(min(inv_tm(curr_tc), vec3(65000.0)), 1.0)); return;\n  }\n"
-    "  vec3 bmin = 0.5 * (nmin + cmin), bmax = 0.5 * (nmax + cmax);\n"
-    "  vec3 mu = m1 / 9.0, sigma = sqrt(max(m2 / 9.0 - mu * mu, vec3(0.0)));\n"
+    "    imageStore(dst_col, p, vec4(min(inv_tm(curr_tc), vec3(65000.0)), 1.0));\n"
+    "    imageStore(dst_w, p, vec4(sample_w, 0.0, 0.0, 0.0)); return;\n  }\n"
     "  float spd = length(mv * u.size.zw);\n"
-    "  float gamma = mix(1.25, 0.85, clamp(spd * 0.25, 0.0, 1.0));\n"
-    "  vec3 vmin = min(max(bmin, mu - gamma * sigma), curr_ycc);\n"
-    "  vec3 vmax = max(min(bmax, mu + gamma * sigma), curr_ycc);\n"
-    "  vec3 hist_ycc = rgb2ycocg(sample_hist_catmull(prev_uv));\n"
-    "  vec3 clipped_ycc = clip_aabb(vmin, vmax, hist_ycc);\n"
-    "  float scale_ratio = u.size.z * u.inv.x, base_alpha = 0.08;\n"
-    "  if (scale_ratio > 1.05) {\n"
-    "    vec2 bo = vec2(base_ip) - jit_pos;\n"
-    "    base_alpha = mix(0.04, 0.12, exp(-2.29 * dot(bo, bo)));\n"
+    "  float move_t = clamp((spd - 0.15) * 0.25, 0.0, 1.0);\n"
+    "  vec3 mu = m1 / 9.0, sigma = sqrt(max(m2 / 9.0 - mu * mu, vec3(0.0)));\n"
+    "  vec3 box_min = mix(nmin, 0.5 * (nmin + cmin), move_t), box_max = mix(nmax, 0.5 * (nmax + cmax), move_t);\n"
+    "  float gamma = mix(2.0, 0.9, move_t);\n"
+    "  vec3 vmin = min(max(box_min, mu - gamma * sigma), curr_ycc);\n"
+    "  vec3 vmax = max(min(box_max, mu + gamma * sigma), curr_ycc);\n"
+    "  vec3 hist_tc; float hist_w;\n"
+    "  if (spd < 1e-4) {\n"
+    "    hist_tc = tm(sanitize(texelFetch(hist_col, p, 0).rgb));\n"
+    "    hist_w = texelFetch(hist_w_tex, p, 0).r;\n"
+    "  } else {\n"
+    "    hist_tc = sample_hist_catmull(prev_uv);\n"
+    "    hist_w = textureLod(sampler2D(hist_w_tex, s_lin), prev_uv, 0.0).r;\n"
     "  }\n"
-    "  float alpha = max(base_alpha, 1.0 / (u.param.w + 1.0));\n"
-    "  alpha = mix(alpha, min(alpha * 2.0, 0.25), clamp(spd * 0.08, 0.0, 1.0));\n"
-    "  float luma_diff = abs(curr_ycc.x - clipped_ycc.x) / max(max(curr_ycc.x, clipped_ycc.x), 0.1);\n"
-    "  alpha = mix(alpha, min(alpha * 1.5, 0.25), clamp(luma_diff * 0.5, 0.0, 1.0));\n"
+    "  if (isnan(hist_w) || isinf(hist_w)) hist_w = 0.0;\n"
+    "  vec3 hist_ycc = rgb2ycocg(hist_tc);\n"
+    "  vec3 clipped_ycc = clip_aabb(vmin, vmax, hist_ycc);\n"
+    "  float max_w_static = max(14.0, min(u.param.w, 24.0));\n"
+    "  float max_w = mix(max_w_static, 6.0, move_t);\n"
+    "  float clip_ratio = clamp(length(hist_ycc - clipped_ycc) / max(length(vmax - vmin), 0.02), 0.0, 1.0);\n"
+    "  hist_w = min(max(hist_w, 0.0), mix(max_w, 2.0, clip_ratio * mix(0.35, 1.0, move_t)));\n"
+    "  float eff_hist_w = min(hist_w, max_w);\n"
+    "  float total_w = eff_hist_w + sample_w;\n"
+    "  float alpha = total_w > 1e-4 ? (sample_w / total_w) : 1.0;\n"
     "  vec3 out_tc = max(ycocg2rgb(mix(clipped_ycc, curr_ycc, alpha)), vec3(0.0));\n"
-    "  imageStore(dst_col, p, vec4(min(inv_tm(out_tc), vec3(65000.0)), 1.0));\n}\n";
+    "  imageStore(dst_col, p, vec4(min(inv_tm(out_tc), vec3(65000.0)), 1.0));\n"
+    "  imageStore(dst_w, p, vec4(min(total_w, max_w), 0.0, 0.0, 0.0));\n}\n";
 
 static const char *fsr_file(const char *name) {
     for (size_t i = 0; i < sizeof k_fsr_files / sizeof k_fsr_files[0]; i++) if (!strcmp(k_fsr_files[i].name, name)) return k_fsr_files[i].text;
@@ -439,7 +469,7 @@ static struct {
 static struct {
     int ok;                                        /* 0 not tried, 1 ready, -1 not available here */
     VkPipeline pipe; VkPipelineLayout pl; VkDescriptorSetLayout dl;
-    FImg prev; LONG64 runs;
+    FImg prev, w[2]; int wi; LONG64 runs;
 } T;
 
 static int fsr_is_fsr1(int mode) { return mode >= 21 && mode <= 25; }
@@ -599,6 +629,8 @@ static const char *fsr_mv_unable(void) {            /* what the device lacks for
     if (!fmt_supported(VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return "no storage images of R16G16_SFLOAT";
     if (!fmt_supported(VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
         return "no RGBA16F storage/linear-blit support";
+    if (!fmt_supported(VK_FORMAT_R16_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+        return "no R16F storage/linear-filter support";
     return NULL;
 }
 static const char *fsr_unable(void) {               /* what the device lacks for FSR, NULL when nothing (physical-device queries only: any thread) */
@@ -657,17 +689,19 @@ static int taa_setup(void) {
     const char *why = fsr_mv_unable();
     if (why) { printf("nvn_vk_taa: TAA is off: %s\n", why); T.ok = -1; return 0; }
     LONG64 t0 = tk();
-    VkDescriptorSetLayoutBinding lb[7] = {
+    VkDescriptorSetLayoutBinding lb[9] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {6, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {7, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {8, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
     };
     VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = 7; li.pBindings = lb;
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = 9; li.pBindings = lb;
     VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, &T.dl));
     VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1; pli.pSetLayouts = &T.dl;
@@ -738,14 +772,24 @@ static void fsr_resize(int w, int h, int uw, int uh, VkFormat col, int is_taa) {
     }
     if (is_taa) {
         VTex *o = T.prev.vt;
-        if (!o || o->w != uw || o->h != uh || o->fmt != VK_FORMAT_R16G16B16A16_SFLOAT) {
+        if (!o || o->w != uw || o->h != uh || o->fmt != VK_FORMAT_R16G16B16A16_SFLOAT ) {
             if (o) vt_garbage(o);
             memset(&T.prev, 0, sizeof T.prev);
             fsr_img(&T.prev, VK_FORMAT_R16G16B16A16_SFLOAT, uw, uh, 1, 1);
             made++;
         }
-    } else if (T.prev.vt) {
-        vt_garbage(T.prev.vt); memset(&T.prev, 0, sizeof T.prev);
+        for (int j = 0; j < 2; j++) {
+            VTex *ow = T.w[j].vt;
+            if (!ow || ow->w != uw || ow->h != uh || ow->fmt != VK_FORMAT_R16_SFLOAT) {
+                if (ow) vt_garbage(ow);
+                memset(&T.w[j], 0, sizeof T.w[j]);
+                fsr_img(&T.w[j], VK_FORMAT_R16_SFLOAT, uw, uh, 1, 1);
+                made++;
+            }
+        }
+    } else {
+        if (T.prev.vt) { vt_garbage(T.prev.vt); memset(&T.prev, 0, sizeof T.prev); }
+        for (int j = 0; j < 2; j++) if (T.w[j].vt) { vt_garbage(T.w[j].vt); memset(&T.w[j], 0, sizeof T.w[j]); }
     }
     if (lut_new) {   /* AMD's Lanczos-2 table (fsr3upscalerCreate): bound by the accumulate pass */
         int16_t lut[128];
@@ -761,7 +805,7 @@ static void fsr_resize(int w, int h, int uw, int uh, VkFormat col, int is_taa) {
     }
     F.w = w; F.h = h; F.uw = uw; F.uh = uh; F.for_taa = is_taa; F.fresh = 1;
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-    printf("nvn_vk_%s: resources for %dx%d, output %dx%d (%s): %d of %d images made, %.1f ms\n", is_taa ? "taa" : "fsr", w, h, uw, uh, F.blit ? "RGBA16F, blitted" : "in the scene's format", made, is_taa ? 5 : (int)FI_N, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+    printf("nvn_vk_%s: resources for %dx%d, output %dx%d (%s): %d of %d images made, %.1f ms\n", is_taa ? "taa" : "fsr", w, h, uw, uh, F.blit ? "RGBA16F, blitted" : "in the scene's format", made, is_taa ? 7 : (int)FI_N, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
 }
 
 static void fsr_clear(int i, float v0, float v1, uint32_t u0) {
@@ -1003,30 +1047,35 @@ static void fsr_mv_only(Tex *depth) {
 
 static int taa_run(int w, int h, int uw, int uh, int reset) {
     if (T.ok == 0 && !taa_setup()) return 0;
-    if (T.ok < 0 || !T.prev.vt) return 0;
+    if (T.ok < 0 || !T.prev.vt || !T.w[0].vt || !T.w[1].vt) return 0;
     FImg tmp = F.img[FI_OUT]; F.img[FI_OUT] = T.prev; T.prev = tmp;
+    T.wi ^= 1;
+    FImg *hw = &T.w[T.wi ^ 1], *dw = &T.w[T.wi];
     float u[12] = {(float)w, (float)h, (float)uw, (float)uh, 1.0f / (float)w, 1.0f / (float)h, 1.0f / (float)uw, 1.0f / (float)uh,
-                   F.k.jitterOffset[0], F.k.jitterOffset[1], reset ? 1.0f : 0.0f, F.k.frameIndex};
+                   F.k.jitterOffset[0], F.k.jitterOffset[1], reset ? 1.0f : 0.0f, F.k.jitterPhaseCount};
     uint32_t off = fsr_ubo(u, sizeof u);
-    VkDescriptorImageInfo ii[7];
+    VkDescriptorImageInfo ii[9];
     memset(ii, 0, sizeof ii);
     ii[0].imageView = F.col_view; ii[0].imageLayout = F.col_layout;
     ii[1].imageView = F.depth_view; ii[1].imageLayout = F.depth_layout;
     ii[2].imageView = F.img[FI_MV].all; ii[2].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     ii[3].imageView = T.prev.all; ii[3].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    ii[4].imageView = F.img[FI_OUT].lvl[0]; ii[4].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    ii[6].sampler = F.smp[1];
+    ii[4].imageView = hw->all; ii[4].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ii[5].imageView = F.img[FI_OUT].lvl[0]; ii[5].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ii[6].imageView = dw->lvl[0]; ii[6].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ii[8].sampler = F.smp[1];
     VkDescriptorBufferInfo bi = {F.ubo, off, 256};
-    VkWriteDescriptorSet wr[7];
+    VkWriteDescriptorSet wr[9];
     memset(wr, 0, sizeof wr);
-    for (int i = 0; i < 7; i++) { wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstBinding = (uint32_t)i; wr[i].descriptorCount = 1; }
-    wr[0].descriptorType = wr[1].descriptorType = wr[2].descriptorType = wr[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    wr[0].pImageInfo = &ii[0]; wr[1].pImageInfo = &ii[1]; wr[2].pImageInfo = &ii[2]; wr[3].pImageInfo = &ii[3];
-    wr[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; wr[4].pImageInfo = &ii[4];
-    wr[5].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; wr[5].pBufferInfo = &bi;
-    wr[6].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER; wr[6].pImageInfo = &ii[6];
+    for (int i = 0; i < 9; i++) { wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstBinding = (uint32_t)i; wr[i].descriptorCount = 1; }
+    wr[0].descriptorType = wr[1].descriptorType = wr[2].descriptorType = wr[3].descriptorType = wr[4].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    for (int i = 0; i < 5; i++) wr[i].pImageInfo = &ii[i];
+    wr[5].descriptorType = wr[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    wr[5].pImageInfo = &ii[5]; wr[6].pImageInfo = &ii[6];
+    wr[7].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; wr[7].pBufferInfo = &bi;
+    wr[8].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER; wr[8].pImageInfo = &ii[8];
     vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, T.pipe);
-    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, T.pl, 0, 7, wr);
+    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, T.pl, 0, 9, wr);
     ckpt(3, NULL, NULL, NULL);
     if (g_ck_rec && g_ckn) g_ck[(g_ckn - 1) % CK_N].hb[0] = (uint64_t)P_ACC;
     vkCmdDispatch(R.cmd, (uint32_t)(uw + 7) / 8, (uint32_t)(uh + 7) / 8, 1);
@@ -1076,7 +1125,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     pass_end();
     cmd_begin();
     pt_mark(w, h, 0, 0x118, 0, 0, 1);              /* WT_VK_PASSTIME: FSR/TAA (and its copy) as a kind of its own, "format 0x118" */
-    fsr_barrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);      /* FI_OUT: an earlier tonemap's read, fsr_up_view's blit */
+    fsr_barrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);      /* FI_OUT: an earlier tonemap's read, fsr_dof_target's draw, fsr_up_view's blit */
     int lvl_new = luw != F.luw || luh != F.luh;
     F.luw = luw; F.luh = luh;
     if (w != F.w || h != F.h || uw != F.uw || uh != F.uh || lvl_new || F.for_taa != is_taa || !F.img[FI_OUT].vt || (!F.blit && F.img[FI_OUT].vt->fmt != vc->fmt)) fsr_resize(w, h, uw, uh, vc->fmt, is_taa);
@@ -1164,6 +1213,11 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
                 VkClearColorValue cc; memset(&cc, 0, sizeof cc);
                 VkImageSubresourceRange rr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
                 vkCmdClearColorImage(R.cmd, T.prev.vt->img, VK_IMAGE_LAYOUT_GENERAL, &cc, 1, &rr);
+            }
+            for (int j = 0; j < 2; j++) if (T.w[j].vt) {
+                VkClearColorValue cc; memset(&cc, 0, sizeof cc);
+                VkImageSubresourceRange rr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
+                vkCmdClearColorImage(R.cmd, T.w[j].vt->img, VK_IMAGE_LAYOUT_GENERAL, &cc, 1, &rr);
             }
             fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
         }
@@ -1751,10 +1805,11 @@ static void fsr_shutdown(void) {
 /* nvn_vk_draw.c vk_present2: a frame ends */
 static void fsr_present(void) {
     if (F.ran != F.frame || !fsr_temporal()) game_fsr_w = game_fsr_h = 0;      /* a frame without temporal FSR: the game stops jittering */
-    if (!fsr_temporal() && (F.img[FI_OUT].vt || T.prev.vt)) {                  /* turned off or switched to FSR 1: temporal images go (keep FI_MV if Motion Warp needs it) */
+    if (!fsr_temporal() && (F.img[FI_OUT].vt || T.prev.vt || T.w[0].vt || T.w[1].vt)) {                  /* turned off or switched to FSR 1: temporal images go (keep FI_MV if Motion Warp needs it) */
         int keep_mv = fsr_need_mv();
         for (int i = 0; i < FI_N; i++) if (F.img[i].vt && !(keep_mv && i == FI_MV)) { vt_garbage(F.img[i].vt); memset(&F.img[i], 0, sizeof F.img[i]); }
         if (T.prev.vt) { vt_garbage(T.prev.vt); memset(&T.prev, 0, sizeof T.prev); }
+        for (int j = 0; j < 2; j++) if (T.w[j].vt) { vt_garbage(T.w[j].vt); memset(&T.w[j], 0, sizeof T.w[j]); }
         F.w = F.h = 0;
     }
     if (!fsr_need_mv() && F.img[FI_MV].vt) {
