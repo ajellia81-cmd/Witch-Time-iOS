@@ -1400,9 +1400,6 @@ struct VTex {
     int fl; VkFormat fl_twin;                      /* [witchtime] made with a view format list: its own format and fl_twin (Turnip, see vt_get2) */
     int rs; float sx, sy;                          /* track O: rs = 1 when the image is scaled from the game's texture, smaller or larger (w, h are the image's; sx, sy = image / game; PR #8) */
     int post;                                      /* [witchtime] issue 118: of the picture's scale (after FSR), not the scene's (rs_size) */
-    uint32_t put_gen;                              /* [witchtime] bumped on CPU upload (vt_put / write_region) */
-    struct VTex *hud_up;                           /* [witchtime] GPU-upscaled twin image for HUD/UI draws */
-    uint32_t hud_up_gen;                           /* put_gen the hud_up twin was built from */
     VView *views; VTex *next, *prev;
 };
 /* ---- Track O: internal resolution scale (graphics.ini resolution_scale; WT_VK_SCALE wins; plan\phases\O1_options.md, session 7).
@@ -1424,24 +1421,9 @@ static LONG64 g_rs_bytes;                          /* PR #8 review: device memor
  * The upscaler mode is latched here with both scales, so a change applies with rs_apply (the PC panel's A_SCALE rows). */
 static float g_rs_r = -1.0f;                        /* render scale: rs_scale() / FSR's ratio, never below 1.0 (fs5548 and fs1693 store kept
                                                        images at the game's pixels: a raster smaller than the game's leaves texels out) */
-static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4, 16 .. 20 XeSS, 21 .. 25 FSR 1, 26 .. 30 TAA / TAAU in the same order */
+static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4, 16 .. 20 XeSS in the same order */
 static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
-static int g_taa_small;                             /* [witchtime] TAA enlarges to 80 % of the window: sharpened at the present, after the stretch */
-/* [witchtime] TAA auto (upscaler 31) and dynamic resolution (upscaler off, dynamic_resolution = on): the scene's size steps
- * down while the game is under 60 and back up with room (rs_auto_tick). Step 0 is TAA's size (the window's, as taa) / the full size. */
-static int g_fg_hold;                              /* (nvn_vk_fg.c fg_hold_update) */
-static int g_auto_step, g_auto_kind;
-static int g_dg_busy;                              /* (nvn_vk_fg.c: the diagnosis is measuring, the scene's size stays) */
-static int rs_auto_kind(void) { const GfxOptions *o = gfx_options(); return o->upscaler == 31 ? 1 : o->upscaler == 0 && !o->no_dynres ? 2 : 0; }
-/* TAA auto's sizes: TAA (the window's pixels), between, TAA quality's (the game's 900p), then 90 / 80 / 75 % of that */
-#define TAA_AUTO_LAST 5
-#define TAA_AUTO_900P 2                            /* the step of the game's own size */
-#define DYN_LAST 4
-static const float g_dyn_share[DYN_LAST + 1] = {1.0f, 0.9f, 0.8f, 0.7f, 0.6f};      /* dynamic resolution's steps */
-static float taa_auto_r(int st, float v) {
-    const float t[TAA_AUTO_LAST + 1] = {v, v * 0.85f > 1.0f ? v * 0.85f : 1.0f, 1.0f, 0.9f, 0.8f, 0.75f};
-    return t[st < 0 ? 0 : st > TAA_AUTO_LAST ? TAA_AUTO_LAST : st];
-}
+static int g_dyn_mode = -1;                       /* [witchtime] iOS: the scene's share dynres_tick stepped to (an upscaler mode), -1 = the chosen one */
 static float rs_scale(void) {
     if (g_rs < 0) {
         const char *e = getenv("WT_VK_SCALE");
@@ -1451,29 +1433,9 @@ static float rs_scale(void) {
          * allowed up to 4.0; capped at 2.0 here (review 2026-10-16): 2.0 is the 4K case that was measured, the screen-class
          * targets' memory grows with the square of the scale and a failed vkAllocateMemory is fatal (vmem_alloc -> vkd_fail) */
         if (v > RS_MAX) v = RS_MAX;
-        g_rs_mode = gfx_options()->upscaler;
-        g_taa_small = 0;
-#ifdef WT_IOS
-        /* [witchtime] dynamic resolution: the whole picture is drawn smaller, the passes after the scene too, and only the
-         * window is enlarged. Scaling the scene alone left those passes at the screen's size (logs 83d17208 / 0bed8ae5). */
-        if (rs_auto_kind() == 2 && g_auto_kind == 2 && g_auto_step) { v *= g_dyn_share[g_auto_step]; g_rs_mode = 21; }      /* 21: sharpened at the present */
-#endif
+        g_rs_mode = g_dyn_mode >= 0 ? g_dyn_mode : gfx_options()->upscaler;      /* [witchtime] iOS: dynres_tick's step, else the chosen mode */
         float r = v / fsr_ratio(g_rs_mode);
         g_rs_r = r >= 1.0f ? r : v < 1.0f ? v : 1.0f;
-#ifdef WT_IOS
-        {   int k = rs_auto_kind(), st = k && k == g_auto_kind ? g_auto_step : 0;
-            /* TAA auto: under the game's size from step 1 (stores into kept images are drawn again at full size, issue 147) */
-            if (k == 1 && v >= 1.0f && fsr_ratio(g_rs_mode) > 1.0f) g_rs_r = taa_auto_r(st, v);
-            /* [witchtime] TAA quality and TAA auto from step TAA_AUTO_900P: TAA enlarges to 80 % of the window only, so it and the
-             * passes after the scene are drawn over 36 % fewer pixels; the window's pass stretches the rest. The scene's size is
-             * unchanged. */
-            if (g_rs_mode >= 27 && g_rs_mode <= 31 && fsr_ratio(g_rs_mode) > 1.0f && v > 1.0f && !(k == 1 && st < TAA_AUTO_900P)) {
-                float out = v * 0.8f;
-                v = out > g_rs_r ? out : g_rs_r;
-                g_taa_small = 1;
-            }
-        }
-#endif
         MemoryBarrier();                            /* the workers read RS_ON: both scales before g_rs says they are made */
         g_rs = v;
     }
@@ -1854,7 +1816,6 @@ static void vk_drop(int kind, void *host) {
     t->vk = NULL;
     for (int i = 0; i < 8; i++) if (R.col[i].tex == t) { pass_end(); R.col[i].tex = NULL; }
     if (R.depth.tex == t) { pass_end(); R.depth.tex = NULL; }
-    if (vt->hud_up) { vt_garbage(vt->hud_up); vt->hud_up = NULL; }
     vt_garbage(vt);
 }
 static void rs_demote(Tex *t) {                     /* [witchtime] made again at the game's size at its next use (g_rs_keep) */
@@ -1993,7 +1954,6 @@ static void vt_put(Tex *t, int level, int layer, int w, int h, int d, const void
     c.imageExtent.width = (uint32_t)w; c.imageExtent.height = (uint32_t)h; c.imageExtent.depth = (uint32_t)(vt->is3d ? d : 1);
     if (!vt->is3d && (uint32_t)layer >= (uint32_t)vt->layers) return;
     vkCmdCopyBufferToImage(R.cmd, R.ring, vt->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-    vt->put_gen++;
     R.upload_bytes += (LONG64)size;
 }
 /* The image of a texture: made at first use, and holding what the guest memory holds (unless the GPU wrote it). */
@@ -2138,7 +2098,6 @@ static VTex *vt_get(Tex *t) { return vt_get2(t, 1); }
  * targets and which targets have the window's shape: the game makes its scene targets again for it, the others (the interface's)
  * were left at the old one, the HUD drawn through them off its place. Images already of their new size are left as they are. */
 static float g_rs_shape = -1.0f;                   /* the shape (rs_aspect) the images were made for */
-static void prep_rs_flip(void);
 static void rs_apply(void) {
     float was = rs_scale(), was_r = rs_render_scale(), shape = rs_aspect();
     int n = 0, was_on = RS_ON, only_shape;
@@ -2184,7 +2143,6 @@ static void rs_apply(void) {
     QueryPerformanceFrequency(&fq);
     printf("nvn_vk_scale: internal resolution scale %.3f -> %.3f (the scene's %.3f -> %.3f), screen shape %.4f, while the game runs: %d images made again in %.1f ms (making %.1f, copying %.1f, waiting %.1f)\n", (double)was, (double)rs_scale(), (double)was_r, (double)rs_render_scale(), (double)shape, n, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart,
            (double)t_make * 1000.0 / (double)fq.QuadPart, (double)t_blit * 1000.0 / (double)fq.QuadPart, (double)t_wait * 1000.0 / (double)fq.QuadPart);
-    if (was_on != RS_ON) prep_rs_flip();
 }
 /* Session 8, render thread, after every present. A texture used to get its image, and its texels read out of the game's
  * memory (hash, de-swizzle, copy into the stream ring), at the first draw that sampled it: the first frame of a fight paid
@@ -2281,7 +2239,7 @@ static VkImageView vt_view(VTex *vt, const EView *e, int dim, int attach) {
     int ex, dec;
     n->e = *e; n->vtype = dim; n->attach = attach;
     ci.image = vt->img; ci.format = vt->fmt;
-    if (vt->t && e->format != vt->t->b.format && vt->aspect == VK_IMAGE_ASPECT_COLOR_BIT && !vt->decode && !vt->expand) { VkFormat f = tex_vkfmt(e->format, &ex, &dec); if (f && !ex && !dec && fmt_aspect(f) == VK_IMAGE_ASPECT_COLOR_BIT) ci.format = f; }
+    if (e->format != vt->t->b.format && vt->aspect == VK_IMAGE_ASPECT_COLOR_BIT && !vt->decode && !vt->expand) { VkFormat f = tex_vkfmt(e->format, &ex, &dec); if (f && !ex && !dec && fmt_aspect(f) == VK_IMAGE_ASPECT_COLOR_BIT) ci.format = f; }
     if (attach >= 2) ci.format = (VkFormat)(attach - 2);      /* [witchtime] a storage view in the shader's typed format (resolve_image) */
     if (vt->fl && ci.format != vt->fmt && ci.format != vt->fl_twin) {      /* [witchtime] not in the image's list: the image's own format (see vt_get2) */
         static int n; if (n++ < 20) printf("nvn_vk: a view in format %d of a render target made in format %d (%dx%d, attach %d) is made in the target's own: its view formats are listed (WT_VK_FMTLIST=0 lists none)\n", (int)ci.format, (int)vt->fmt, vt->w, vt->h, attach);
@@ -2806,8 +2764,7 @@ static VkImageView target_view(const TargetRef *r, VTex *vt) {
 }
 static void fl_pass(int w, int h, int fmt, int win, int ncol, int depth);      /* nvn_vk_flash.c (session 13) */
 static void fg_draw(VStage *fs);                  /* [witchtime] nvn_vk_fg.c (issue 119) */
-static void fsr_draw(VStage *fs); static void fsr_mv_streams(int from_cb, VStage *vs); static void fsr_present(void); static void fsr_shutdown(void); static int fsr1_present(VTex *src, const int s4[4], VkImage tgt, const VkImageBlit *dst_blit, int restore_transfer_src);      /* [witchtime] nvn_vk_fsr.c (issue 118) */
-static int hud_up_active(void); static VkImageView hud_up_view(int s, Tex *t, VTex *vt, const View *view, int dim, int is_movie); static void hud_up_shutdown(void);      /* [witchtime] nvn_vk_hudup.c */
+static void fsr_draw(VStage *fs); static void fsr_mv_streams(int from_cb, VStage *vs); static void fsr_present(void); static void fsr_shutdown(void);      /* [witchtime] nvn_vk_fsr.c (issue 118) */
 static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const View *view); static VkImageView fsr_up_view(int s, Tex *t, VTex *vt, const View *view);
 static int g_vk_test;                              /* session 13, TEST ONLY: WT_VK_TEST (see the dynamic state) */
 /* [witchtime] a clear that starts a pass and covers its whole area becomes the pass's load action (CLEAR) instead of a LOAD
@@ -3325,7 +3282,6 @@ static void resolve_sampler(int s, VStage *v, int i) {
         m->res_vt->attach_gen != g_attach_gen &&
         m->res_vt->touch_gen == m->res_vt_touch && m->res_vt->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
         !(s == 5 && m->res_vt->rs) &&
-        !(s == 1 && hud_up_active() && R.ncol == 1 && R.col[0].tex && wintex_is(R.col[0].tex)) &&
         !drawlog_on() && !shlog_on()) {
         g_dtex[g_ndtex].view = m->res_view; g_dtex[g_ndtex].smp = m->vk_smp; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         if (s == 1) { g_fs_screen |= m->res_fs_screen; if (u == 14) g_fs_small |= m->res_fs_small; }
@@ -3356,8 +3312,6 @@ static void resolve_sampler(int s, VStage *v, int i) {
         }
         VkImageView dither = fsr_dither_view(s, u, t, vt, &view);      /* [witchtime] issue 118: this frame's phase of the dither while FSR runs (may end the pass) */
         if (!dither) dither = fsr_up_view(s, t, vt, &view);           /* [witchtime] issue 118: FSR's output for a tonemap at the picture's scale (may end the pass) */
-        VkImageView hudup = dither ? NULL : hud_up_view(s, t, vt, &view, dim, is_movie);      /* [witchtime] GPU-upscaled HUD/UI texture (may end the pass) */
-        if (hudup) rs_special = 1;
         if (g_ptm_on > 0) { LONG64 x = tk(); g_ptr[1] += x - rt0; rt0 = x; }
         int fs_scr = (vt->rs || rs_keep_has(t) || (vt->drawn && (t->b.width > 64 || t->b.height > 64))) ? 1 : 0;
         int fs_sml = (!fs_scr && t->b.target == 1 && t->b.width == 64 && t->b.height == 64) ? 1 : 0;
@@ -3387,7 +3341,6 @@ static void resolve_sampler(int s, VStage *v, int i) {
             else vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             g_dtex[g_ndtex].view = vt_view(vt, &e, dim, 0); g_dtex[g_ndtex].layout = vt->layout;
             if (dither && dim == DIM_2D) { g_dtex[g_ndtex].view = dither; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_GENERAL; }
-            if (hudup) { g_dtex[g_ndtex].view = hudup; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
         } else { static int n; R.dummy_kind++;
             if (n < 3) printf("nvn_vk: (detail of the next line) frame %lld, program #%d, texture format 0x%x, %d x %d x %d, %d levels, draws so far with a dummy for a view-kind mismatch: %lld\n", (long long)nvn_front_frame_next(), R.prog[s] ? R.prog[s]->serial : -1, t->b.format, t->b.width, t->b.height, t->b.depth, nvn_front_tex_levels(t), (long long)R.dummy_kind);
             if (n++ < 20) printf("nvn_vk: texture unit %u of the %s stage: the shader declares view kind %d, the texture is kind %d (target %d, %d samples): a dummy is bound\n", u, s ? "fragment" : "vertex", dim, have, e.target, vt->samples); }
@@ -5554,14 +5507,9 @@ static void compute_pipe_make(VStage *v) {         /* any thread */
         VkPipeline cp = NULL;
         /* [issue 368] an Intel driver faults in here on one stage: the last of these lines before a HOST EXCEPTION names it */
         printf("nvn_vk: compute stage %u (variant %016llx, %d bytes): pipeline asked of the driver%s\n", v->id, (unsigned long long)v->h, v->code_len, faults ? " without its optimisation" : ""); fflush(stdout);
-        FbRec fb = {0, 0};
-        FbInfo fbi = {(VkStructureType)1000192000, NULL, &fb, 0, NULL};
-        ci.pNext = &fbi;
-        LONG64 t_mk = tk();
         VkResult r = cpf_make(0, v->h, &ci, &cp);
         if (r == VK_CPF_FAULT) { v->cp = NULL; return; }      /* [issue 368] the driver faulted on it */
         if (r != VK_SUCCESS) vkd_fail("vkCreateComputePipelines (compute stage %u): %s", v->id, vk_result_name(r));
-        pc_dirty_note(v->h, &fb, t_mk);
         v->cp = cp;
         InterlockedIncrement64(&R.pipelines);
     }
@@ -6253,7 +6201,6 @@ static void write_region(Tex *t, const View *vp, const int *r, const void *data,
     c.imageOffset.x = r[0]; c.imageOffset.y = r[1]; c.imageOffset.z = vt->is3d ? r[2] : 0;
     c.imageExtent.width = (uint32_t)r[3]; c.imageExtent.height = (uint32_t)r[4]; c.imageExtent.depth = (uint32_t)(vt->is3d ? depth : 1);
     vkCmdCopyBufferToImage(R.cmd, R.ring, vt->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-    vt->put_gen++;
     t->gpu_written = 1; t->uploaded = 1;
 }
 static void copy_buf_tex(const Cmd *m) {
@@ -7430,7 +7377,6 @@ static void save_bmp_vk(const char *path, VTex *vt) {
         vkDestroyBuffer(V.device, buf, NULL); vmem_free(m2);
         return;
     }
-    if (!vt->t) { printf("nvn_vk: screenshot: %s has no game texture to read back; not saved\n", path); return; }   /* a bare VTex (e.g. the frame generation output) crashed here before */
     if (vt->rs) { w = vt->t->b.width; h = vt->t->b.height; }      /* track O: read_region takes the game's rectangle */
     if (vt->bpb != 4 || vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT) { printf("nvn_vk: screenshot: the window texture's format %d is not an 8-bit RGBA one; not saved\n", (int)vt->fmt); return; }
     /* session 5: through read_region, the path of ReadTexels / CopyTextureToBuffer (so every screenshot exercises it) */
@@ -7939,25 +7885,14 @@ void pcmenu_prep_hide(void);
  * at the next tick, vkQueuePresentKHR is not called there: what it needs is kept here and the vsync thread posts
  * nvn_vk_present_flush_job at the tick (render thread, between two other jobs). An out-of-date swapchain found here is
  * made again at the next present (not in the middle of a frame's commands). */
-int display_present_defer(void); int display_present_due(void); void display_present_flushed(void); void display_present_done(int fight); void display_present_time_ms(double ms);      /* display.c */
+int display_present_defer(void); int display_present_due(void); void display_present_flushed(void); void display_present_done(int fight);      /* display.c */
 /* [witchtime] issue 119, frame generation (nvn_vk_fg.c): two kept presents. [0] is the one kept for the tick (with frame
  * generation: the generated picture, gen = 1); [1] is the real frame of that game frame, which goes to the window half a
  * frame after [0] did (fg_arm starts the timer; its thread posts nvn_vk_fg_flush_job). Always [0] before [1]. */
 static struct { int on, suboptimal, fight, gen; VkSwapchainKHR sc; uint32_t index; VkSemaphore rend; } g_pend[2];
 static int g_pend_recreate;
 static volatile LONG64 g_gap_prev, g_gap_max, g_wd_beat;
-static void fg_arm(void); static VTex *fg_make(Tex *t, VTex *vt, LONG64 now); static int fg_extrapolate(void);      /* nvn_vk_fg.c */
-static int g_dg_plog;                             /* [witchtime] diagnosis (nvn_vk_fg.c): that many presents are logged */
-static void dg_present(const char *what, LONG64 before, int res) {
-    if (g_dg_plog <= 0) return;
-    g_dg_plog--;
-    static LONG64 prev;
-    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-    LONG64 t = tk();
-    printf("nvn_vk_fg: diag: present %s: %.2f ms after the last, call %.2f ms, result %d\n", what,
-           prev ? (double)(before - prev) * 1000.0 / (double)fq.QuadPart : 0.0, (double)(t - before) * 1000.0 / (double)fq.QuadPart, res);
-    prev = before;
-}
+static void fg_arm(void); static VTex *fg_make(Tex *t, VTex *vt, LONG64 now);      /* nvn_vk_fg.c */
 static void present_flush_one(int k) {
     if (!g_pend[k].on) return;
     g_pend[k].on = 0;
@@ -7965,14 +7900,8 @@ static void present_flush_one(int k) {
     if (g_pend[k].sc != V.swapchain || !V.swapchain) return;      /* the swapchain was made again meanwhile: the image went with it */
     VkPresentInfoKHR pr = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pr.waitSemaphoreCount = 1; pr.pWaitSemaphores = &g_pend[k].rend; pr.swapchainCount = 1; pr.pSwapchains = &g_pend[k].sc; pr.pImageIndices = &g_pend[k].index;
-    LONG64 qp0 = tk();
     VkResult r = vkQueuePresentKHR(V.queue, &pr);
-    dg_present(k ? "second (kept)" : g_pend[0].gen ? "first (kept, a second follows)" : "kept", qp0, (int)r);
-    if (!k) {
-        LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-        display_present_time_ms((double)(tk() - qp0) * 1000.0 / (double)fq.QuadPart);
-        display_present_done(g_pend[k].fight);
-    }
+    if (!k) display_present_done(g_pend[k].fight);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || swap_suboptimal(r) || g_pend[k].suboptimal) g_pend_recreate = 1;
     else vk_ok("vkQueuePresentKHR", r);
     if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) { LONG64 nowt = tk(); if (g_gap_prev && nowt - g_gap_prev > g_gap_max) g_gap_max = nowt - g_gap_prev; g_gap_prev = nowt; g_wd_beat = nowt; }
@@ -8000,7 +7929,7 @@ static int surface_current(void) {
 }
 #endif
 void nvn_vk_present_flush_job(void *arg) { (void)arg; if (V.alive) present_flush_one(0); }      /* the tick */
-void nvn_vk_fg_flush_job(void *arg);
+void nvn_vk_fg_flush_job(void *arg) { (void)arg; if (V.alive && !g_pend[0].on) present_flush_one(1); }      /* half a frame after the generated picture (one still kept for its tick: the frame waits for it, the tick starts the timer again) */
 #include "nvn_vk_flash.c"                         /* session 13: the white-flash detector (fl_pass, fl_capture, fl_shutdown) */
 /* nvn_vk_m4.c m4_barrier, render thread, g_sh_lock NOT held: the held loading screen once more, with the bar at `frac` */
 static void present_progress(float frac) { if (!g_ovl.bar_arg) return; g_ovl.frac = frac; g_ovl.thick = 8; vk_present2(g_ovl.bar_arg, 1); g_ovl.thick = 0; }
@@ -8083,15 +8012,20 @@ static void ios_warm_hold(void) {
     }
 }
 #endif
-static int prep_prepare_mode(void) {
-    const char *e = getenv("WT_VK_PREPARE");
-    return e ? (!_stricmp(e, "background") ? 1 : !_stricmp(e, "off") ? 2 : 0) : gfx_options()->shader_prepare;
-}
-static void prep_hold_loop(LONG64 frame, const char *label) {
+static void prep_first_hold(LONG64 frame) {
+    static int done, mode = -1;
+    if (done) return;
+    if (mode < 0) { const char *e = getenv("WT_VK_PREPARE"); mode = e ? (!_stricmp(e, "background") ? 1 : !_stricmp(e, "off") ? 2 : 0) : gfx_options()->shader_prepare; }
+#ifdef WT_IOS
+    if (!mode && g_prep_marked && g_ovl.bar_arg) { done = 1; ios_warm_hold(); return; }      /* prepared earlier, Metal's compile not finished */
+#endif
+    if (mode || !g_prep_thread || g_prep_marked || g_prep_limited || !g_ovl.bar_arg) { done = 1; if (frame < 3) printf("nvn_vk_prep: first-run screen not shown: %s\n", mode == 1 ? "shader_prepare = background" : mode == 2 ? "shader_prepare = off" : !g_prep_thread ? "the preparation is off" : g_prep_marked ? "the marker of an earlier run is there: everything was prepared for this GPU, driver and version; straight to the game" : "test limit"); return; }
+    if (g_prep_state == 2 || g_prep_state == 3) { done = 1; return; }
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     LONG64 t0 = tk(), tlog = t0;
     int stopped = 0;
-    printf("nvn_vk_prep: %s: no marker %s for this GPU, driver and version (first start here, a new driver, resolution scale mode, or new game data): the game is held at frame %lld until shaders are prepared; %d workers at normal priority\n", label, g_prep_marker, (long long)frame, g_pw_nthread);
+    done = 1;
+    printf("nvn_vk_prep: FIRST-RUN PREPARATION: no marker %s for this GPU, driver and version (first start here, a new driver, or new game data): the game is held at its first frame (%lld) until every shader is prepared; %d workers at normal priority\n", g_prep_marker, (long long)frame, g_pw_nthread);
     fflush(stdout);
     g_ovl.screen = 1;
     char info[96];
@@ -8125,39 +8059,15 @@ static void prep_hold_loop(LONG64 frame, const char *label) {
 #endif
     pcmenu_prep_hide();
     double el = (double)(tk() - t0) / (double)fq.QuadPart;
-    if (stopped) printf("nvn_vk_prep: %s STOPPED after %.1f s (the window was closed): the pipeline cache is saved on the exit path, no marker: the next start goes on from the stage records and the cache\n", label, el);
+    if (stopped) printf("nvn_vk_prep: FIRST-RUN PREPARATION STOPPED after %.1f s (the window was closed): the pipeline cache is saved on the exit path, no marker: the next start goes on from the stage records and the cache\n", el);
     else {
-        printf("nvn_vk_prep: %s FINISHED in %.1f s on %d workers (state %d): %lld stage jobs; the pipeline cache and the marker are written now; pipelines of pairs never drawn on this PC are NOT made here (linked at their first loading screen)\n", label, el, g_pw_nthread, g_prep_state, (long long)g_pq_done);
-        if (g_pcw_thread) { WaitForSingleObject(g_pcw_thread, 60000); CloseHandle(g_pcw_thread); g_pcw_thread = NULL; }
+        printf("nvn_vk_prep: FIRST-RUN PREPARATION FINISHED in %.1f s on %d workers (state %d): %lld stage jobs; the pipeline cache and the marker are written now; pipelines of pairs never drawn on this PC are NOT made here (linked at their first loading screen)\n", el, g_pw_nthread, g_prep_state, (long long)g_pq_done);
         if (InterlockedExchange(&g_pcsave_want, 0)) pcache_save_at(1, 1);
     }
 #ifdef WT_IOS
     if (!stopped) ios_warm_hold();
 #endif
     fflush(stdout);
-}
-static void prep_first_hold(LONG64 frame) {
-    static int done;
-    if (done) return;
-    int mode = prep_prepare_mode();
-#ifdef WT_IOS
-    if (!mode && g_prep_marked && g_ovl.bar_arg) { done = 1; ios_warm_hold(); return; }      /* prepared earlier, Metal's compile not finished */
-#endif
-    if (mode || !g_prep_thread || g_prep_marked || g_prep_limited || !g_ovl.bar_arg) { done = 1; if (frame < 3) printf("nvn_vk_prep: first-run screen not shown: %s\n", mode == 1 ? "shader_prepare = background" : mode == 2 ? "shader_prepare = off" : !g_prep_thread ? "the preparation is off" : g_prep_marked ? "the marker of an earlier run is there: everything was prepared for this GPU, driver and version; straight to the game" : "test limit"); return; }
-    if (g_prep_state == 2 || g_prep_state == 3) { done = 1; return; }
-    done = 1;
-    prep_hold_loop(frame, "FIRST-RUN PREPARATION");
-}
-static void prep_rs_flip(void) {
-    int mode = prep_prepare_mode();
-    if (mode == 2 || !g_pcm_last.win) return;      /* shader_prepare = off, or before the first present (prep_first_hold handles it) */
-    if (!prep_rs_restart()) return;
-    if (mode == 0) {
-        void *prev = g_ovl.bar_arg;
-        g_ovl.bar_arg = &g_pcm_last;
-        prep_hold_loop(nvn_front_frame_next(), "RESOLUTION-SCALE PREPARATION");
-        g_ovl.bar_arg = prev;
-    }
 }
 static void vk_present(void *arg) { vk_present2(arg, 0); }
 #ifdef __ANDROID__
@@ -8215,143 +8125,53 @@ static void rtp_tick(void) {
 #else
 static void rtp_tick(void) {}
 #endif
-/* [witchtime] `vt` (the game's window texture, or frame generation's picture) into the present target through the game's crop */
-static void present_blit(VTex *vt, const int *crop, VkImage tgt, int *fl_s4) {
-        VkImageSubresourceRange sr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            VkImageBlit b;
-            int s4[4] = {0, 0, vt->w, vt->h};
-            if (crop[2] > 0 && crop[3] > 0) memcpy(s4, crop, sizeof s4);
-            if (vt->rs && crop[2] > 0 && crop[3] > 0) {      /* track O: the crop is in the game's pixels */
-                int x1 = rs_edge(s4[0] + s4[2], vt->sx, vt->w), y1 = rs_edge(s4[1] + s4[3], vt->sy, vt->h);
-                s4[0] = rs_edge(s4[0], vt->sx, vt->w); s4[1] = rs_edge(s4[1], vt->sy, vt->h); s4[2] = x1 - s4[0]; s4[3] = y1 - s4[1];
-            }
-            memcpy(fl_s4, s4, sizeof fl_s4);           /* PR #8: taken BEFORE rs_reduce: fl_capture reads this rectangle of vt itself, not of a reduction step */
-            VTex *src = vt;
-            if (vt->rs && vt->sx > 1.0f) rs_reduce(&src, s4, (int)V.extent.width, (int)V.extent.height);      /* PR #8 (stephenjayakar): track O, supersampling: halved in 2:1 steps to at most twice the window */
-            memset(&b, 0, sizeof b);
-            b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
-            b.srcOffsets[0].x = s4[0]; b.srcOffsets[0].y = s4[1]; b.srcOffsets[1].x = s4[0] + s4[2]; b.srcOffsets[1].y = s4[1] + s4[3]; b.srcOffsets[1].z = 1;
-            b.dstOffsets[1].x = (int32_t)V.extent.width; b.dstOffsets[1].y = (int32_t)V.extent.height; b.dstOffsets[1].z = 1;
-            {   /* [Recomps#1] aspect = keep (graphics.ini, the default): in a window of another shape (an ultrawide monitor in
-                 * borderless or fullscreen mode) the picture keeps its shape, centred, with black bars at the sides or at the
-                 * top and bottom; stretch = it fills the window, as before. The shape is the game's crop (fl_s4, before rs_reduce). */
-                int W = (int)V.extent.width, H = (int)V.extent.height, pw = fl_s4[2], ph = fl_s4[3];
-                if (!gfx_options()->aspect_stretch && pw > 0 && ph > 0 && W > 0 && H > 0) {
-                    long long ww = (long long)W * ph, hh = (long long)H * pw;      /* W/H against pw/ph, in integers */
-                    int x0 = 0, y0 = 0, w = W, h = H;
-                    if (ww > hh + ph) { w = (int)((long long)H * pw / ph); x0 = (W - w) / 2; }          /* wider: bars left and right */
-                    else if (hh > ww + pw) { h = (int)((long long)W * ph / pw); y0 = (H - h) / 2; }     /* taller: bars top and bottom */
-                    if (x0 > 0 || y0 > 0) {
-                        VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f;
-                        vkCmdClearColorImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr);
-                        xfer_wait();      /* the clear before the blit into the same image */
-                        b.dstOffsets[0].x = x0; b.dstOffsets[0].y = y0; b.dstOffsets[1].x = x0 + w; b.dstOffsets[1].y = y0 + h;
-                    }
-                }
-            }
-            g_hdr.rect[0] = (float)b.dstOffsets[0].x; g_hdr.rect[1] = (float)b.dstOffsets[0].y; g_hdr.rect[2] = (float)(b.dstOffsets[1].x - b.dstOffsets[0].x); g_hdr.rect[3] = (float)(b.dstOffsets[1].y - b.dstOffsets[0].y);
-            if (g_pt_on > 0) pt_mark((int)V.extent.width, (int)V.extent.height, 0, 0, 0, 1, 2);
-            if (!fsr1_present(src, s4, tgt, &b, src == vt))
-                vkCmdBlitImage(R.cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);      /* PR #8: src = vt, or the last reduction step */
-}
-/* [witchtime] frame generation, Motion Warp: the generated picture takes its swapchain image when it is due, half a frame
- * after the real one. Taken together with the real frame's (two images of three a game frame) the render thread stood in the
- * acquire and the submission for 12 ms a frame and the game ran slower than with generation off. */
-static struct { int on, crop[4]; VTex *vt; VkFormat want; uint64_t frame; } g_later;
-static VTex *fg_out_now(void);                     /* nvn_vk_fg.c */
-static void present_later(void) {
-    if (!g_later.on) return;
-    g_later.on = 0;
-    VTex *vt = g_later.vt;
-    if (!V.alive || !V.swapchain || !vt || vt != fg_out_now() || V.format.format != g_later.want) return;
-    cmd_submit(NULL, NULL);                        /* what the next frame has recorded so far does not wait for the display */
-    g_isem = (g_isem + 1) % NSLOT;
-    if (!g_sem[g_isem][0]) { VkSemaphoreCreateInfo smi = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; VKC(vkCreateSemaphore(V.device, &smi, NULL, &g_sem[g_isem][0])); VKC(vkCreateSemaphore(V.device, &smi, NULL, &g_sem[g_isem][1])); }
-    VkSemaphore acq = g_sem[g_isem][0], rend = g_sem[g_isem][1];
-    uint32_t index = 0;
-    VkResult r = vkAcquireNextImageKHR(V.device, V.swapchain, 1000000000ull, acq, NULL, &index);
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { g_pend_recreate = 1; return; }
-    if (index < 16) {
-        if (!g_sem_img[index]) { VkSemaphoreCreateInfo smi2 = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; VKC(vkCreateSemaphore(V.device, &smi2, NULL, &g_sem_img[index])); }
-        rend = g_sem_img[index];
-    }
-    int fl_s4[4] = {0, 0, vt->w, vt->h};
-    cmd_begin();
-    vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    cmd_begin();
-    g_hdr.frame = g_later.frame; g_hdr.rect[2] = 0; g_hdr.rect[3] = 0;
-    g_hdr.deband = deband_want(g_later.frame);
-    g_present_pic = V.hdr || ((g_hdr.deband || g_hdr.deband_alt) && !g_hdr.broken && !g_hdr.deb_broken);
-    VkImage tgt = g_present_pic ? hdr_picture(g_later.want) : V.images[index];
-    image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    present_blit(vt, g_later.crop, tgt, fl_s4);
-    overlay_draw(tgt);
-    pcm_vk_draw(tgt);
-    if (g_present_pic) hdr_pass(index, tgt);
-    else image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-    cmd_submit(acq, rend);
-    VkPresentInfoKHR pr = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-    pr.waitSemaphoreCount = 1; pr.pWaitSemaphores = &rend; pr.swapchainCount = 1; pr.pSwapchains = &V.swapchain; pr.pImageIndices = &index;
-    LONG64 qp0 = tk();
-    r = vkQueuePresentKHR(V.queue, &pr);
-    dg_present("later, generated", qp0, (int)r);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || swap_suboptimal(r)) g_pend_recreate = 1;
-    else vk_ok("vkQueuePresentKHR", r);
-}
-void nvn_vk_fg_flush_job(void *arg) { (void)arg; if (V.alive && !g_pend[0].on) { present_flush_one(1); present_later(); } }      /* half a frame after the generated picture (one still kept for its tick: the frame waits for it, the tick starts the timer again) */
-/* [witchtime] once a game frame, between two frames: half-second windows. One second under 60 (a steady 30 is left alone)
- * steps down; up again after a wait with the game at 60 and, where the GPU's clock is read, room for the larger size. A step
- * up that fails at once doubles the wait. A step makes the screen-size images again, so steps are rare. */
-static void rs_auto_tick(void) {
+/* [witchtime] iOS: dynamic resolution (dynamic_resolution = on). The GPU's time per frame (g_ts_ns, the first to the last command
+ * of each command buffer) over each second: above 15.5 ms for 3 seconds on end, the scene's share steps down one level
+ * (100 -> 90 -> 80 -> 70 %, the upscaler's scaleNN modes); while the next level up would still fit in 13.5 ms (the time
+ * scaled by the pixels) for 15 seconds on end, it steps back up, never above the share chosen in the panel. A step makes
+ * the screen-size images again (rs_apply), a short stop; 4 seconds pass before the next second is judged. */
+int pcmenu_is_open(void);
+static void dynres_tick(void) {
 #ifdef WT_IOS
-    int pcmenu_is_open(void);
-    static LONG64 last, since, fq; static double sum, ns0, wait = 20.0; static int n, slow, skip;
-    static int went_up;
-    LONG64 now = tk();
-    if (!fq) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); fq = f.QuadPart; }
-    double ms = last ? (double)(now - last) * 1000.0 / (double)fq : 0.0; last = now;
-    int k = rs_auto_kind();
-    if (k != g_auto_kind) {                        /* another choice in the panel: from the full size */
-        int was = g_auto_step;
-        g_auto_kind = k; g_auto_step = 0; n = slow = 0; sum = 0.0; skip = 4; wait = 20.0; since = now; ns0 = g_ts_ns;
-        if (was) { pass_end(); cmd_wait_all(); rs_apply(); }
-        return;
+    static const int lv[5] = {0, 21, 22, 23, 24};      /* off (100 %), scale90, scale80, scale70, and scale60 (only here: a hot phone's last step) */
+    static const float share[5] = {1.0f, 0.9f, 0.8f, 0.7f, 0.6f};
+    static int user = -2, cur = -1, top = -1, hot, cool, quiet;
+    static LONG64 fr; static double ns0;
+    int want = gfx_options()->upscaler, ui = -1;
+    for (int i = 0; i < 4; i++) if (lv[i] == want) ui = i;      /* (60 % is not a choice) */
+    if (want != user || gfx_options()->no_dynres || ui < 0) {      /* a new choice, off, or not one of ours: the chosen share */
+        if (g_dyn_mode >= 0) { g_dyn_mode = -1; cmd_wait_all(); rs_apply(); printf("nvn_vk_dynres: the scene back at the chosen share (%s)\n", gfx_options()->no_dynres ? "dynamic resolution off" : "a new choice"); }
+        user = want; top = cur = ui; hot = cool = 0; quiet = 240; ns0 = g_ts_ns;
+        if (gfx_options()->no_dynres || ui < 0) return;
     }
-    if (!k || g_dg_busy || pcmenu_is_open() || ms <= 0.0 || ms >= 100.0) return;
-    sum += ms < 34.0 ? ms : 34.0;
-    if (++n < 30) return;
-    double avg = sum / n, gpu = g_ts_on > 0 ? (g_ts_ns - ns0) / 1e6 / (double)n : 0.0, held = (double)(now - since) / (double)fq;
-    sum = 0.0; n = 0; ns0 = g_ts_ns;
-    if (skip > 0) { skip--; return; }
-    float v = gfx_options()->scale > 1.0f ? gfx_options()->scale : 1.0f;
-    int to = g_auto_step, last_step = k == 1 ? TAA_AUTO_LAST : DYN_LAST;
-    /* generation gives way before the size goes under 900p (fg_hold_update); above it the size gives way first */
-    int fg_first = gfx_options()->frame_gen && !g_fg_hold && !(k == 1 && to < TAA_AUTO_900P);
-    if (avg > 17.4 && avg < 30.0) {
-        if (fg_first) slow = 0;
-        else if (++slow >= 2 && to < last_step) {
-            to++;
-            if (went_up) wait = held < 5.0 ? (wait < 60.0 ? wait * 2.0 : 120.0) : 20.0;      /* (a step up that failed; steps down in a row do not count) */
-            went_up = 0;
-        }
-    } else {
-        slow = 0;
-        if (to > 0 && held >= wait && avg <= 17.2 && !g_fg_hold) {
-            double grow = k == 1 ? taa_auto_r(to - 1, v) / taa_auto_r(to, v) : g_dyn_share[to - 1] / g_dyn_share[to];
-            if (gpu * grow * grow < 15.0) { to--; went_up = 1; }
-        }
+    if (g_ts_on <= 0 || pcmenu_is_open()) { ns0 = g_ts_ns; return; }
+    if (quiet > 0) { quiet--; ns0 = g_ts_ns; fr = 0; return; }
+    /* [witchtime] half-second windows (ceedd2a8: 3 s over the line before the step, 1 % low 30 fps; a step now costs a frame,
+     * not 300 ms): down after 1 s over 15.5 ms, or at once over 17.5 (already late); up after 15 s with room */
+    if (++fr < 30) return;
+    double ms = (g_ts_ns - ns0) / 1e6 / (double)fr;
+    ns0 = g_ts_ns; fr = 0;
+    if (ms > 40.0) { hot = cool = 0; return; }     /* [witchtime] a load or a stall (83d17208: 50 ms "a frame" after the menu closed), not the scene's cost */
+    int to = -1;
+    if (ms > 15.5) { cool = 0; if ((++hot >= 2 || ms > 17.5) && cur < 4) to = cur + 1; }
+    else {
+        hot = 0;
+        float k = cur > top ? (share[cur - 1] * share[cur - 1]) / (share[cur] * share[cur]) : 99.0f;
+        if (cur > top && ms * k < 13.5) { if (++cool >= 30) to = cur - 1; } else cool = 0;
     }
-    if (to == g_auto_step) return;
-    g_auto_step = to; slow = 0; skip = 2; since = now;
-    printf("nvn_vk_auto: %.1f ms a frame (GPU %.1f): %s at step %d, the scene at %.0f %%\n", avg, gpu, k == 1 ? "TAA auto" : "dynamic resolution", to,
-           (k == 1 ? taa_auto_r(to, v) / v : g_dyn_share[to]) * 100.0f);
-    pass_end(); cmd_wait_all(); rs_apply();
+    if (to < 0) return;
+    LONG64 t0 = tk();
+    cur = to; hot = cool = 0; quiet = 120;
+    g_dyn_mode = cur == top ? -1 : lv[cur];
+    cmd_wait_all(); rs_apply();
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    printf("nvn_vk_dynres: GPU %.1f ms a frame: the scene at %.0f %% of the iPhone's resolution (chosen %.0f %%; the step took %.0f ms)\n", ms, share[cur] * 100, share[top] * 100, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
 #endif
 }
 static void vk_present2(void *arg, int progress) {
     rtp_tick();
-    if (!progress) rs_auto_tick();
     if (!progress) tile_frame();
+    if (!progress) dynres_tick();                   /* [witchtime] a new frame's pass ordinals (the tile memory) */
     PresentJob *j = arg;
     static int shot = -2, every, shot_from, shot_to;
     if (!V.alive) return;
@@ -8478,21 +8298,11 @@ swap: ;
     if (want != V.format.format) { cmd_wait_all(); swapchain_destroy(); V.format.format = want; printf("nvn_vk: swapchain format %d (the window texture's colour class)\n", (int)want); }
     hdr_shot_write();                              /* TEST ONLY: WT_HDR_SHOT */
     if (V.swapchain && (hdr_mode_want() != V.hdr || swapchain_resized())) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }      /* [Recomps#1] finding 147: Windows' HDR switch changed for this monitor; [witchtime] or the Wayland window's size (nvn_vk.c swapchain_resized) */
-    /* [witchtime] issue 119: with a generated picture (fg_make) the rest runs twice: interpolated modes (FSR/DLSS) show
-     * the generated picture first and hold the real frame for half a frame later (g_pend[1]); Motion Warp extrapolates
-     * N+0.5 so the real frame shows first (0 added latency) and the warped picture follows half a frame later. */
-    g_later.on = 0;                                /* (one not shown before the next frame is dropped) */
+    /* [witchtime] issue 119: with a generated picture (fg_make) the rest runs twice: first for that picture, presented as
+     * the frame was until now (at its tick), then for the frame itself, kept for half a frame later (g_pend[1]) */
     VTex *vt_real = vt, *gen = !progress && vt && vt->samples == 1 ? fg_make(t, vt, t_present) : NULL;
-    int fg_after = gen && fg_extrapolate();
     for (int fgp = gen ? 0 : 1; fgp < 2; fgp++) {
-    int is_real = !gen || (fg_after ? fgp == 0 : fgp == 1);
-    VTex *vt = is_real ? vt_real : gen;
-    if (fg_after && fgp == 1) {                    /* [witchtime] the generated picture: at its time (present_later) */
-        g_later.on = 1; g_later.vt = gen; g_later.want = want; g_later.frame = frame;
-        memcpy(g_later.crop, j->win->crop, sizeof g_later.crop);
-        InterlockedIncrement64(&g_vk_frames);
-        break;
-    }
+    VTex *vt = fgp ? vt_real : gen;
     uint32_t index = 0;
     VkResult r = VK_SUCCESS;
     /* one pair of semaphores per present, NSLOT in turn: a semaphore handed to vkAcquireNextImageKHR must not still be waited
@@ -8541,9 +8351,42 @@ swap: ;
         VkImage tgt = g_present_pic ? hdr_picture(want) : V.images[index];      /* [Recomps#1] finding 147: in HDR the 8-bit picture, which hdr_pass writes into the swapchain image */
         image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         if (vt && vt->samples == 1 && !(progress && g_ovl.screen)) {      /* the first-run screen is ours: a dark picture, not the game's frame */
-            present_blit(vt, j->win->crop, tgt, fl_s4);
+            VkImageBlit b;
+            int s4[4] = {0, 0, vt->w, vt->h};
+            if (j->win->crop[2] > 0 && j->win->crop[3] > 0) memcpy(s4, j->win->crop, sizeof s4);
+            if (vt->rs && j->win->crop[2] > 0 && j->win->crop[3] > 0) {      /* track O: the crop is in the game's pixels */
+                int x1 = rs_edge(s4[0] + s4[2], vt->sx, vt->w), y1 = rs_edge(s4[1] + s4[3], vt->sy, vt->h);
+                s4[0] = rs_edge(s4[0], vt->sx, vt->w); s4[1] = rs_edge(s4[1], vt->sy, vt->h); s4[2] = x1 - s4[0]; s4[3] = y1 - s4[1];
+            }
+            memcpy(fl_s4, s4, sizeof fl_s4);           /* PR #8: taken BEFORE rs_reduce: fl_capture reads this rectangle of vt itself, not of a reduction step */
+            VTex *src = vt;
+            if (vt->rs && vt->sx > 1.0f) rs_reduce(&src, s4, (int)V.extent.width, (int)V.extent.height);      /* PR #8 (stephenjayakar): track O, supersampling: halved in 2:1 steps to at most twice the window */
+            memset(&b, 0, sizeof b);
+            b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
+            b.srcOffsets[0].x = s4[0]; b.srcOffsets[0].y = s4[1]; b.srcOffsets[1].x = s4[0] + s4[2]; b.srcOffsets[1].y = s4[1] + s4[3]; b.srcOffsets[1].z = 1;
+            b.dstOffsets[1].x = (int32_t)V.extent.width; b.dstOffsets[1].y = (int32_t)V.extent.height; b.dstOffsets[1].z = 1;
+            {   /* [Recomps#1] aspect = keep (graphics.ini, the default): in a window of another shape (an ultrawide monitor in
+                 * borderless or fullscreen mode) the picture keeps its shape, centred, with black bars at the sides or at the
+                 * top and bottom; stretch = it fills the window, as before. The shape is the game's crop (fl_s4, before rs_reduce). */
+                int W = (int)V.extent.width, H = (int)V.extent.height, pw = fl_s4[2], ph = fl_s4[3];
+                if (!gfx_options()->aspect_stretch && pw > 0 && ph > 0 && W > 0 && H > 0) {
+                    long long ww = (long long)W * ph, hh = (long long)H * pw;      /* W/H against pw/ph, in integers */
+                    int x0 = 0, y0 = 0, w = W, h = H;
+                    if (ww > hh + ph) { w = (int)((long long)H * pw / ph); x0 = (W - w) / 2; }          /* wider: bars left and right */
+                    else if (hh > ww + pw) { h = (int)((long long)W * ph / pw); y0 = (H - h) / 2; }     /* taller: bars top and bottom */
+                    if (x0 > 0 || y0 > 0) {
+                        VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f;
+                        vkCmdClearColorImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr);
+                        xfer_wait();      /* the clear before the blit into the same image */
+                        b.dstOffsets[0].x = x0; b.dstOffsets[0].y = y0; b.dstOffsets[1].x = x0 + w; b.dstOffsets[1].y = y0 + h;
+                    }
+                }
+            }
+            g_hdr.rect[0] = (float)b.dstOffsets[0].x; g_hdr.rect[1] = (float)b.dstOffsets[0].y; g_hdr.rect[2] = (float)(b.dstOffsets[1].x - b.dstOffsets[0].x); g_hdr.rect[3] = (float)(b.dstOffsets[1].y - b.dstOffsets[0].y);
+            if (g_pt_on > 0) pt_mark((int)V.extent.width, (int)V.extent.height, 0, 0, 0, 1, 2);
+            vkCmdBlitImage(R.cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);      /* PR #8: src = vt, or the last reduction step */
         } else { VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f; vkCmdClearColorImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
-        if (is_real) fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
+        if (fgp) fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
         overlay_draw(tgt);
         pcm_vk_draw(tgt);                             /* [witchtime] the PC menu's panel (nvn_vk_pcmenu.c); nothing while it is closed */
         if (g_present_pic) hdr_pass(index, tgt);      /* [Recomps#1] finding 147: leaves the swapchain image in PRESENT_SRC */
@@ -8563,14 +8406,8 @@ swap: ;
             if (display_present_due()) present_flush_one(0);
             r = VK_SUCCESS;
         } else {
-        LONG64 qp0 = tk();
         r = vkQueuePresentKHR(V.queue, &pr);
-        dg_present(!gen ? "immediate, no generated" : is_real ? "immediate real" : "immediate generated", qp0, (int)r);
-        if (!progress) {
-            LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-            display_present_time_ms((double)(tk() - qp0) * 1000.0 / (double)fq.QuadPart);
-            display_present_done(g_in_fight);
-        }
+        if (!progress) display_present_done(g_in_fight);
         if (r == VK_ERROR_OUT_OF_DATE_KHR || swap_suboptimal(r) || suboptimal) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }
         else vk_ok("vkQueuePresentKHR", r);
         if (gen) fg_arm();
@@ -9146,7 +8983,6 @@ static void vkd_shutdown(void) {
     for (int i = 0; i < 16; i++) if (g_sem_img[i]) { vkDestroySemaphore(V.device, g_sem_img[i], NULL); g_sem_img[i] = NULL; }
     fl_shutdown();
     fsr_shutdown();                                /* [witchtime] issue 118 (its images went with g_vtex_all) */
-    hud_up_shutdown();                             /* [witchtime] HUD upscaler (its images went with g_vtex_all) */
     hdr_views(0);                                  /* [Recomps#1] finding 147: the HDR pass */
     if (g_hdr.pipe) vkDestroyPipeline(V.device, g_hdr.pipe, NULL);
     if (g_hdr.pl) { vkDestroyPipelineLayout(V.device, g_hdr.pl, NULL); vkDestroyDescriptorSetLayout(V.device, g_hdr.dl, NULL); vkDestroyDescriptorPool(V.device, g_hdr.dp, NULL); vkDestroySampler(V.device, g_hdr.smp, NULL); }

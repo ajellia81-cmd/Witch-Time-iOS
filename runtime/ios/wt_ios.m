@@ -885,7 +885,6 @@ int main(int argc, char *argv[]) {
         NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
         snprintf(g_docs, sizeof g_docs, "%s", docs.UTF8String);
         snprintf(g_elf, sizeof g_elf, "%s/game/main.elf", NSBundle.mainBundle.bundlePath.UTF8String);
-        { char sd[1200]; snprintf(sd, sizeof sd, "%s/shots", g_docs); mkdir(sd, 0755); setenv("WT_SHOT_DIR", sd, 0); }
     }
     mkdirs("config"); mkdirs("build/run"); mkdirs("build/userdata"); mkdirs("romfs");
     {   char log[1200], prev[1200];
@@ -968,7 +967,7 @@ int main(int argc, char *argv[]) {
             }
             m = fopen(mp, "w"); if (m) fclose(m);
         }
-        snprintf(mp, sizeof mp, "%s/config/.taa_default_v6", g_docs);      /* [witchtime] once: the built-in TAA at the quality size (taa_quality) replaces our scale80 step; Motion Warp is the generator */
+        snprintf(mp, sizeof mp, "%s/config/.scale_default_v5", g_docs);      /* [witchtime] once: the scene at 80 % of the iPhone's resolution (scale80), sharpened; the panel has no resolution row any more */
         m = fopen(mp, "r");
         if (m) fclose(m);
         else {
@@ -980,9 +979,7 @@ int main(int argc, char *argv[]) {
                 char *w = o, *l = b;
                 while (*l) {
                     char *e = strchr(l, '\n'); size_t len = e ? (size_t)(e - l + 1) : strlen(l);
-                    if (!strncmp(l, "upscaler ", 9) || !strncmp(l, "upscaler=", 9)) w += sprintf(w, "upscaler = taa_quality\r\n");
-                    else if (!strncmp(l, "frame_generator ", 16) || !strncmp(l, "frame_generator=", 16)) w += sprintf(w, "frame_generator = warp\r\n");
-                    else if (!strncmp(l, "dynamic_resolution ", 19) || !strncmp(l, "dynamic_resolution=", 19) || !strncmp(l, "frame_generation_warp ", 22) || !strncmp(l, "frame_generation_warp=", 22)) { /* removed keys */ }
+                    if (!strncmp(l, "upscaler ", 9) || !strncmp(l, "upscaler=", 9)) w += sprintf(w, "upscaler = scale80\r\n");
                     else if (!strncmp(l, "sharpness ", 10) || !strncmp(l, "sharpness=", 10)) w += sprintf(w, "sharpness = 40\r\n");
                     else if (!strncmp(l, "resolution_scale ", 17) || !strncmp(l, "resolution_scale=", 17)) w += sprintf(w, "resolution_scale = screen\r\n");
                     else { memcpy(w, l, len); w += len; }
@@ -990,33 +987,38 @@ int main(int argc, char *argv[]) {
                 }
                 f = fopen(ip, "wb"); if (f) { fwrite(o, 1, (size_t)(w - o), f); fclose(f); }
                 free(b); free(o);
-                printf("ios: graphics.ini: upscaler = taa_quality (the built-in TAA), frame_generator = warp, sharpness = 40\n");
+                printf("ios: graphics.ini: upscaler = scale80 (the scene at 80 %% of the iPhone's resolution, a linear step up), sharpness = 40\n");
             }
             m = fopen(mp, "w"); if (m) fclose(m);
         }
     }
-    {   /* [witchtime] once: frame generation starts off (an old file may have it on, and the panel had no row to turn it off) */
+    {   /* [witchtime] once: back from the TAA / frame generation builds: the render resolution, dynamic resolution and
+         * sharpness as before them (the keys they wrote are dropped, so this build's defaults hold) */
         char ip[1200], mp[1200]; FILE *m;
         snprintf(ip, sizeof ip, "%s/config/graphics.ini", g_docs);
-        snprintf(mp, sizeof mp, "%s/config/.fg_off_v7", g_docs);
+        snprintf(mp, sizeof mp, "%s/config/.pre_taa_v8", g_docs);
         m = fopen(mp, "r");
         if (m) fclose(m);
         else {
             FILE *f = fopen(ip, "rb");
             if (f) {
                 fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-                char *b = malloc((size_t)n + 1), *o = malloc((size_t)n + 64);
+                char *b = malloc((size_t)n + 1), *o = malloc((size_t)n + 256);
                 size_t got = fread(b, 1, (size_t)n, f); b[got] = 0; fclose(f);
                 char *w = o, *l = b;
+                static const char *const drop[] = {"upscaler", "dynamic_resolution", "sharpness", "resolution_scale", "frame_generation", "frame_generator", "frame_generation_hud", "frame_generation_shot"};
                 while (*l) {
                     char *e = strchr(l, '\n'); size_t len = e ? (size_t)(e - l + 1) : strlen(l);
-                    if (!strncmp(l, "frame_generation ", 17) || !strncmp(l, "frame_generation=", 17)) w += sprintf(w, "frame_generation = off\r\n");
-                    else { memcpy(w, l, len); w += len; }
+                    int skip = 0;
+                    for (size_t i = 0; i < sizeof drop / sizeof drop[0]; i++) { size_t k = strlen(drop[i]); if (!strncmp(l, drop[i], k) && (l[k] == ' ' || l[k] == '=')) skip = 1; }
+                    if (!skip) { memcpy(w, l, len); w += len; }
                     l += len;
                 }
+                if (w > o && w[-1] != '\n') w += sprintf(w, "\r\n");
+                w += sprintf(w, "upscaler = scale80\r\ndynamic_resolution = on\r\nsharpness = 40\r\nresolution_scale = screen\r\nframe_generation = off\r\n");
                 f = fopen(ip, "wb"); if (f) { fwrite(o, 1, (size_t)(w - o), f); fclose(f); }
                 free(b); free(o);
-                printf("ios: graphics.ini: frame_generation = off (once)\n");
+                printf("ios: graphics.ini: back to upscaler = scale80, dynamic_resolution = on, sharpness = 40 (once)\n");
             }
             m = fopen(mp, "w"); if (m) fclose(m);
         }
