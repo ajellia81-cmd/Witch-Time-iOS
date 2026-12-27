@@ -1,48 +1,40 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Runs a build again when GitHub never gave it a macOS machine ("The job was not acquired by Runner").
-# A build that got a machine and then failed is NOT run again. No cap of its own, but GitHub's limits stand: 50 reruns of a run and
-# 6 hours for this job. At either one it stops; it starts no new build and no new watcher.
+# The one retry controller of the iOS build: the shared workflow of ajellia81-cmd/runner-retry-policy (reviewed, pinned).
+# It runs the same run again only when GitHub gave it no runner; any other failure stops it. Its policy (policy.json) is
+# that repository's: no copy here. No secrets and no build inputs are passed to it.
+# It starts when an "iOS build" started by hand has failed. A build without a runner is dispatched on macos-15-intel
+# (an Apple silicon run that got none stops the controller: it does not change a run's runner).
 name: iOS build retry
 
 on:
   workflow_run:
     workflows: ["iOS build"]
-    types: [requested]
+    branches: [main, "build/**"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       run_id:
-        description: "the iOS build run to watch"
+        description: "an existing iOS build run that no controller watches"
+        required: true
+      source_sha:
+        description: "its full commit SHA"
         required: true
 
 permissions:
   actions: write
   checks: read
+  contents: read
 
 jobs:
   retry:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 355
-    concurrency:          # only the newest build is watched
-      group: ios-build-retry
-      cancel-in-progress: true
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      RUN_ID: ${{ github.event.inputs.run_id || github.event.workflow_run.id }}
-    steps:
-      - name: Watch the build and run it again while no machine takes it
-        run: |
-          while true; do
-            job=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --jq '.jobs[0] | "\(.id // "") \(.status) \(.run_attempt) \(.runner_name // "")"') || { sleep 60; continue; }
-            read -r id status attempt runner <<< "$job"
-            if [ -n "$runner" ]; then echo "a machine took attempt $attempt ($runner): done"; exit 0; fi
-            if [ "$status" != completed ]; then sleep 60; continue; fi
-            if ! gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then
-              echo "ended for another reason (or cancelled by hand): not run again"; exit 0
-            fi
-            if [ "$attempt" -ge 50 ]; then echo "GitHub's rerun limit reached without a machine: stopping"; exit 1; fi
-            echo "$(date -u +%H:%M) attempt $attempt got no machine: running it again"
-            gh run rerun "$RUN_ID" -R "$REPO" || { echo "GitHub refused the rerun: stopping"; exit 1; }
-            sleep 90
-          done
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'failure' &&
+       github.event.workflow_run.event == 'workflow_dispatch' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    uses: ajellia81-cmd/runner-retry-policy/.github/workflows/retry.yml@6fdf1452ec1f40661111a933de710eb030dd0d2e
+    with:
+      run_id: "${{ inputs.run_id || github.event.workflow_run.id }}"
+      source_sha: "${{ inputs.source_sha || github.event.workflow_run.head_sha }}"
+      job_name: ios
+      intel_compatible: true
