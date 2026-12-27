@@ -133,6 +133,21 @@ jobs:
           for a in $(gh release view cache -R "$PRIVATE_REPO" --json assets -q '.assets[].name' | grep '^lift-' | grep -v "$DUMP_KEY"); do gh release delete-asset cache "$a" -R "$PRIVATE_REPO" -y; done
           gh release upload cache "build/private/lift-$DUMP_KEY.tar.gz" -R "$PRIVATE_REPO" --clobber
 
+      # The IPA of run 51973070152 is kept as it is in a release of its own before "latest" is overwritten (once).
+      - name: Keep the previous app (private repository)
+        if: env.MODE == 'ipa'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          KEEP: keep-51973070152
+          KEEP_SHA: 4610e61cde8f7e71941af36860cc42340bf9fb426dfa6b1ded9ddbd218e249c6
+        run: |
+          if gh release view "$KEEP" -R "$PRIVATE_REPO" --json assets -q '.assets[].name' 2>/dev/null | grep -qx WitchTime.ipa; then echo "already kept"; exit 0; fi
+          mkdir -p build/prev
+          gh release download latest -R "$PRIVATE_REPO" -p WitchTime.ipa -D build/prev --clobber
+          if [ "$(shasum -a 256 build/prev/WitchTime.ipa | cut -d' ' -f1)" != "$KEEP_SHA" ]; then echo "::error::the app in latest is not the one to keep: latest is left as it is"; exit 1; fi
+          gh release view "$KEEP" -R "$PRIVATE_REPO" >/dev/null 2>&1 || gh release create "$KEEP" -R "$PRIVATE_REPO" --latest=false --title "Witch Time for iOS (kept: run 51973070152)" --notes "The last app before the upstream TAA / 8-bit index changes. For you only."
+          gh release upload "$KEEP" build/prev/WitchTime.ipa -R "$PRIVATE_REPO"
+
       - name: The app to the private repository (release "latest")
         if: env.MODE == 'ipa'
         env:
