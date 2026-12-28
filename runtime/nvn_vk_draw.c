@@ -3601,6 +3601,7 @@ typedef struct { CB *cb; uint64_t addr, size, cap; VkBuffer buf; VMem mem; } CbR
 static SRWLOCK g_cbrb_lock = SRWLOCK_INIT;
 static struct { uint64_t addr, size; } g_cbrb_ranges[CBRB_MAX];
 static int g_cbrb_nranges;
+static unsigned g_cbrb_gen;                        /* counts the changes of the ranges (g_cbrb_lock held) */
 static struct { uint64_t addr, size; } g_cb_pub[CB_N];
 static int g_cb_pub_hi;
 static struct { uint64_t dst, size; } g_gcp_pub[GCP_N];
@@ -4571,14 +4572,20 @@ static void gcp_pub_sync(void) {
     g_gcp_pub_n = g_ngcp;
     ReleaseSRWLockExclusive(&g_cbrb_lock);
 }
+/* It is asked at every draw that writes a compute buffer and the ranges hardly ever change: each asking thread looks
+ * through a copy of its own and takes the lock only after a change (from Affogato 9960881). */
 static int cbrb_overlaps(uint64_t addr, uint64_t size) {
-    if (!__atomic_load_n(&g_cbrb_nranges, __ATOMIC_RELAXED)) return 0;
-    int hit = 0;
-    AcquireSRWLockShared(&g_cbrb_lock);
-    for (int i = 0; i < g_cbrb_nranges; i++)
-        if (addr < g_cbrb_ranges[i].addr + g_cbrb_ranges[i].size && g_cbrb_ranges[i].addr < addr + size) { hit = 1; break; }
-    ReleaseSRWLockShared(&g_cbrb_lock);
-    return hit;
+    static __thread struct { uint64_t addr, size; } mine[CBRB_MAX];
+    static __thread int n;
+    static __thread unsigned gen;
+    if (__atomic_load_n(&g_cbrb_gen, __ATOMIC_ACQUIRE) != gen) {
+        AcquireSRWLockShared(&g_cbrb_lock);
+        gen = g_cbrb_gen; n = g_cbrb_nranges;
+        for (int i = 0; i < n; i++) { mine[i].addr = g_cbrb_ranges[i].addr; mine[i].size = g_cbrb_ranges[i].size; }
+        ReleaseSRWLockShared(&g_cbrb_lock);
+    }
+    for (int i = 0; i < n; i++) if (addr < mine[i].addr + mine[i].size && mine[i].addr < addr + size) return 1;
+    return 0;
 }
 static void cbrb_register(uint64_t addr, uint64_t size) {
     int added = 0;
@@ -4590,6 +4597,7 @@ static void cbrb_register(uint64_t addr, uint64_t size) {
         g_cbrb_ranges[g_cbrb_nranges].addr = addr;
         g_cbrb_ranges[g_cbrb_nranges].size = size;
         g_cbrb_nranges++;
+        __atomic_store_n(&g_cbrb_gen, g_cbrb_gen + 1, __ATOMIC_RELEASE);
         g_cbrb_reg_total++;
         added = 1;
     }
@@ -4605,6 +4613,7 @@ void nvn_vk_cb_rb_drop(uint64_t addr, uint64_t size) {      /* any thread: buffe
         if (addr < g_cbrb_ranges[i].addr + g_cbrb_ranges[i].size && g_cbrb_ranges[i].addr < addr + size) continue;
         g_cbrb_ranges[out++] = g_cbrb_ranges[i];
     }
+    if (out != g_cbrb_nranges) __atomic_store_n(&g_cbrb_gen, g_cbrb_gen + 1, __ATOMIC_RELEASE);
     g_cbrb_nranges = out;
     ReleaseSRWLockExclusive(&g_cbrb_lock);
 }
@@ -9001,7 +9010,7 @@ static void vkd_shutdown(void) {
     for (int i = 0; i < g_cbrb_nfree; i++) { vkDestroyBuffer(V.device, g_cbrb_free[i].buf, NULL); vmem_free(g_cbrb_free[i].mem); }
     g_cbrb_nfree = 0;
     AcquireSRWLockExclusive(&g_cbrb_lock);
-    g_cbrb_nranges = 0; g_cb_pub_hi = 0; g_gcp_pub_n = 0;
+    g_cbrb_nranges = 0; __atomic_store_n(&g_cbrb_gen, g_cbrb_gen + 1, __ATOMIC_RELEASE); g_cb_pub_hi = 0; g_gcp_pub_n = 0;
     ReleaseSRWLockExclusive(&g_cbrb_lock);
     if (g_cbrb_recorded || g_cbrb_syncs)
         printf("nvn_vk: compute read-backs (InvalidateMappedRange): %lld registered, %lld sync landings, %lld slot read-backs landed (%lld KB)\n",

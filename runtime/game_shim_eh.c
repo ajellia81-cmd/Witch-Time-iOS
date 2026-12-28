@@ -565,6 +565,197 @@ void h_morton_split32(Ctx *c) {
     morton_split32(c);
 }
 
+/* [witchtime] native versions of two hot leaf functions (upstream #472, 20ddd5e). The iOS build cannot be compared off the
+ * device, so each runs lifted until its first call has checked, on this device, that the native result is bit for bit the
+ * lifted one and faster; otherwise it stays lifted. The log says which. WT_NATIVE_HOSTFN=0: always lifted.
+ * f_7100d03ac0(x1 base, w2 lo, w3 hi): quicksort of 48-byte records by the u64 key at +32 (high word first).
+ * f_7100cca690(x0 out_quat[4], x1 in_euler[4]): Euler angles to a normalized quaternion. */
+B3_FN void f_7100d03ac0(Ctx *c);
+B3_FN void f_7100cca690(Ctx *c);
+enum { NAT_NEW, NAT_CHECKING, NAT_ON, NAT_OFF };
+static inline uint64_t sort48_key(const uint8_t *p) {
+    uint32_t k0, k1;
+    memcpy(&k0, p + 32, 4);
+    memcpy(&k1, p + 36, 4);
+    return ((uint64_t)k0 << 32) | (uint64_t)k1;
+}
+static inline void sort48_swap(uint8_t *a, uint8_t *b) {
+    uint64_t t[6], u[6];
+    memcpy(t, a, 48);
+    memcpy(u, b, 48);
+    memcpy(a, u, 48);
+    memcpy(b, t, 48);
+}
+static void sort48_impl(uint8_t *base, int32_t lo, int32_t hi) {
+    for (;;) {
+        uint32_t sum = (uint32_t)hi + (uint32_t)lo;
+        int32_t mid = ((int32_t)sum >= 0 ? (int32_t)sum : (int32_t)(sum + 1u)) >> 1;
+        uint64_t pkey = sort48_key(base + (int64_t)mid * 48);
+        int32_t i = lo, j = hi;
+        for (;;) {
+            while (sort48_key(base + (int64_t)i * 48) < pkey) i++;
+            while (pkey < sort48_key(base + (int64_t)j * 48)) j--;
+            if (j <= i) break;
+            sort48_swap(base + (int64_t)i * 48, base + (int64_t)j * 48);
+            i++;
+            j--;
+        }
+        int32_t left_hi = i - 1;
+        int32_t right_lo = j + 1;
+        int do_left = lo < left_hi;
+        int do_right = right_lo < hi;
+        if (do_left && do_right) {
+            if (left_hi - lo < hi - right_lo) {
+                sort48_impl(base, lo, left_hi);
+                lo = right_lo;
+            } else {
+                sort48_impl(base, right_lo, hi);
+                hi = left_hi;
+            }
+        } else if (do_left) {
+            hi = left_hi;
+        } else if (do_right) {
+            lo = right_lo;
+        } else {
+            return;
+        }
+    }
+}
+static inline float e2q_f32(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
+#pragma STDC FP_CONTRACT OFF
+static int euler_to_quat_fast(float *out, const float *in_ptr) {
+    float in[4];
+    memcpy(in, in_ptr, 16);
+    /* Require finite inputs well within int32 range for exact F1_CVTZS equivalence; fallback handles NaN/Inf/huge. */
+    for (int k = 0; k < 3; k++) {
+        uint32_t bits; memcpy(&bits, &in[k], 4);
+        if ((bits & 0x7fffffffu) >= 0x4e6e6b28u) return 0; /* |in[k]| >= 1e9f or NaN/Inf */
+    }
+    const float c_inv2pi = e2q_f32(0x3e22f983u);
+    const float c_neg2pi = e2q_f32(0xc0c90fdbu);
+    const float c_s4 = e2q_f32(0x362e9c5bu), c_s3 = e2q_f32(0xb94fb223u), c_s2 = e2q_f32(0x3c08873eu), c_s1 = e2q_f32(0xbe2aaaa4u);
+    const float c_c4 = e2q_f32(0x37bf6415u), c_c3 = e2q_f32(0xbab55937u), c_c2 = e2q_f32(0x3d2aa441u), c_c1 = e2q_f32(0xbeffffa7u), c_c0 = e2q_f32(0x3f7ffffdu);
+    float s[3], co[3];
+    for (int k = 0; k < 3; k++) {
+        float x = in[k] * 0.5f;
+        float q = x * c_inv2pi;
+        float adj = (q >= 0.0f) ? 0.5f : -0.5f;
+        float n = (float)(int32_t)(q + adj);
+        x = fmaf(c_neg2pi, n, x);
+        float x2 = x * x;
+        float sv = x2 * c_s4; sv = sv + c_s3;
+        sv = x2 * sv; sv = sv + c_s2;
+        sv = x2 * sv; sv = sv + c_s1;
+        sv = x2 * sv; sv = sv + 1.0f;
+        s[k] = x * sv;
+        float cv = x2 * c_c4; cv = cv + c_c3;
+        cv = x2 * cv; cv = cv + c_c2;
+        cv = x2 * cv; cv = cv + c_c1;
+        cv = x2 * cv; cv = cv + c_c0;
+        co[k] = cv;
+    }
+    float c0s1 = co[0] * s[1];
+    float c1s0 = co[1] * s[0];
+    float q0 = (c1s0 * co[2]) - (c0s1 * s[2]);
+    float q1 = (c1s0 * s[2]) + (c0s1 * co[2]);
+    float s0s1 = s[0] * s[1];
+    float c0c1 = co[0] * co[1];
+    float q2 = (c0c1 * s[2]) - (s0s1 * co[2]);
+    float q3 = (c0c1 * co[2]) + (s0s1 * s[2]);
+    float len2 = (q2 * q2 + q0 * q0) + (q3 * q3 + q1 * q1);
+    float len = sqrtf(len2);
+    if (!isfinite(len) || len == 0.0f) return 0;
+    float inv = 1.0f / len;
+    float res[4] = {q0 * inv, q1 * inv, q2 * inv, q3 * inv};
+    memcpy(out, res, 16);
+    return 1;
+}
+#pragma STDC FP_CONTRACT DEFAULT
+static uint64_t nat_ns(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static uint64_t nat_rand(uint64_t *s) { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; return *s; }
+static int nat_enabled(void) { const char *e = getenv("WT_NATIVE_HOSTFN"); return !(e && !atoi(e)); }
+/* While the state is NAT_CHECKING the lifted sort's own recursive calls (through h_sort48) stay lifted too. */
+static int sort48_verify(Ctx *c) {
+    static uint8_t src[256 * 48], a[256 * 48], b[256 * 48];
+    uint64_t s = 0xD1B54A32D192ED03ull, lifted_ns = 0, native_ns = 0;
+    long bad = 0;
+    for (int t = 0; t < 400; t++) {
+        int total = t < 16 ? t + 1 : 1 + (int)(nat_rand(&s) % 240);
+        for (size_t k = 0; k < sizeof src; k++) src[k] = (uint8_t)nat_rand(&s);
+        for (int i = 0; i < total; i++) {          /* sorted, reversed, all equal, many duplicates, random */
+            uint32_t k0, k1; memcpy(&k0, src + i * 48 + 32, 4); memcpy(&k1, src + i * 48 + 36, 4);
+            if (t % 8 == 1) k0 = k1 = (uint32_t)i;
+            else if (t % 8 == 2) k0 = k1 = (uint32_t)(total - i);
+            else if (t % 8 == 3) k0 = 0x80000000u, k1 = 7;
+            else if (t % 8 == 4) k0 &= 0x80000001u, k1 &= 3;
+            memcpy(src + i * 48 + 32, &k0, 4); memcpy(src + i * 48 + 36, &k1, 4);
+        }
+        memcpy(a, src, sizeof src); memcpy(b, src, sizeof src);
+        Ctx u = *c;
+        u.x[0] = 0; u.x[1] = (uint64_t)(uintptr_t)b; u.x[2] = 0; u.x[3] = (uint32_t)(total - 1);
+        uint64_t t0 = nat_ns();
+        if (total > 1) sort48_impl(a, 0, total - 1);
+        uint64_t t1 = nat_ns();
+        f_7100d03ac0(&u);
+        uint64_t t2 = nat_ns();
+        native_ns += t1 - t0; lifted_ns += t2 - t1;
+        if (memcmp(a, b, sizeof a)) bad++;
+    }
+    int on = !bad && native_ns < lifted_ns;
+    printf("native sort48: %ld of 400 arrays differ, %.2f ms against %.2f ms lifted: %s\n", bad, native_ns / 1e6, lifted_ns / 1e6, on ? "native on" : "kept lifted");
+    fflush(stdout);
+    return on;
+}
+static int euler_verify(Ctx *c) {
+    static float in[4096][4], a[4096][4], b[4096][4];
+    static const uint32_t edge[] = { 0, 0x80000000u, 1, 0x80000001u, 0x3f800000u, 0xbf800000u, 0x40490fdbu, 0xc0490fdbu, 0x40c90fdbu,
+                                     0xc0c90fdbu, 0x47c35000u, 0xc7c35000u, 0x4e6e6b27u, 0x4e6e6b28u, 0x7f800000u, 0xff800000u, 0x7fc00000u };
+    enum { NE = sizeof edge / sizeof edge[0] };
+    uint64_t s = 0x9E3779B97F4A7C15ull, lifted_ns = 0, native_ns = 0;
+    long bad = 0;
+    for (int round = 0; round < 8; round++) {
+        for (int i = 0; i < 4096; i++)
+            for (int k = 0; k < 4; k++) {
+                if (round == 0 && i < NE * NE) { uint32_t v = edge[k == 0 ? i / NE : k == 1 ? i % NE : (i * 7) % NE]; memcpy(&in[i][k], &v, 4); }
+                else in[i][k] = ((int32_t)(nat_rand(&s) & 0xffffffu) - 0x800000) * 1e-4f;
+            }
+        memset(a, 0, sizeof a); memset(b, 0, sizeof b);
+        Ctx t = *c, u = *c;
+        uint64_t t0 = nat_ns();
+        for (int i = 0; i < 4096; i++)
+            if (!euler_to_quat_fast(a[i], in[i])) { t.x[0] = (uint64_t)(uintptr_t)a[i]; t.x[1] = (uint64_t)(uintptr_t)in[i]; f_7100cca690(&t); }
+        uint64_t t1 = nat_ns();
+        for (int i = 0; i < 4096; i++) { u.x[0] = (uint64_t)(uintptr_t)b[i]; u.x[1] = (uint64_t)(uintptr_t)in[i]; f_7100cca690(&u); }
+        uint64_t t2 = nat_ns();
+        native_ns += t1 - t0; lifted_ns += t2 - t1;
+        for (int i = 0; i < 4096; i++) bad += memcmp(a[i], b[i], 16) != 0;
+    }
+    int on = !bad && native_ns < lifted_ns;
+    printf("native euler_to_quat: %ld of 32768 vectors differ, %.2f ms against %.2f ms lifted: %s\n", bad, native_ns / 1e6, lifted_ns / 1e6, on ? "native on" : "kept lifted");
+    fflush(stdout);
+    return on;
+}
+static int nat_state(int *st, int (*verify)(Ctx *), Ctx *c) {
+    int v = __atomic_load_n(st, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(v != NAT_NEW, 1)) return v;
+    int want = NAT_NEW;
+    if (!__atomic_compare_exchange_n(st, &want, NAT_CHECKING, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return want;
+    v = nat_enabled() && verify(c) ? NAT_ON : NAT_OFF;
+    __atomic_store_n(st, v, __ATOMIC_RELEASE);
+    return v;
+}
+void h_sort48(Ctx *c) {
+    static int st;
+    int32_t lo = (int32_t)(uint32_t)c->x[2], hi = (int32_t)(uint32_t)c->x[3];
+    if (nat_state(&st, sort48_verify, c) != NAT_ON || !c->x[1] || lo >= hi) { f_7100d03ac0(c); return; }
+    sort48_impl((uint8_t *)(uintptr_t)c->x[1], lo, hi);
+}
+void h_euler_to_quat(Ctx *c) {
+    static int st;
+    if (nat_state(&st, euler_verify, c) != NAT_ON || !c->x[0] || !c->x[1] ||
+        !euler_to_quat_fast((float *)(uintptr_t)c->x[0], (const float *)(uintptr_t)c->x[1])) f_7100cca690(c);
+}
+
 /* f_71007e1fe4: see quad_walk.h. w1 width, w2 height, w7 levels below this node; on the stack the node's Morton index and the
  * two maps. WT_QUADWALK=0 off; WT_QUADWALK_CHECK=1 (test): the lifted walk runs too and must return the same. */
 B3_FN void f_71007e1fe4(Ctx *c);
@@ -594,6 +785,13 @@ void h_quad_walk(Ctx *c) {
  * 30 fps mode for testing). Each change of the mode asked for is logged with the wall-clock time (the start and end of a
  * cutscene). */
 B3_FN void f_7100d02de0(Ctx *c);
+B3_FN void f_7100d02e10(Ctx *c);
+B3_FN void f_7100cfd7ac(Ctx *c);
+/* [witchtime] (#470) the game's own, un-forced mode, followed beside the graphics object's requested (+1288) and applied
+ * (+1292) fields, so that frames -> seconds still divides by 30 where a 30 fps request is presented at 60. */
+static uint64_t g_fps_gfx_obj;
+static int g_fps_want_req, g_fps_want_applied;
+static uint64_t b3_gfx_obj(void) { uint64_t g = 0; memcpy(&g, (void *)(uintptr_t)0x71024accc0ull, 8); return g; }
 /* frame_rate above 60 (graphics.ini; gfx_options.c sets RECOMPS_UNCAP=1 and WT_PACE_RATE=<fps>): the clock below measures real time below 1.0 */
 static int uncap_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMPS_UNCAP"); v = e && atoi(e); } return v; }
 static int pace_rate(void) { static int v = -1; if (v < 0) { const char *e = getenv("WT_PACE_RATE"); v = e ? atoi(e) : 0; } return v; }
@@ -639,6 +837,39 @@ void h_fps_mode_set(Ctx *c) {
     }
     if (g_fps_forced) c->x[0] = 0;
     f_7100d02de0(c);
+    uint64_t obj = (uint32_t)c->x[0] != 0 ? b3_gfx_obj() : 0;
+    if (obj) {
+        if (obj != __atomic_load_n(&g_fps_gfx_obj, __ATOMIC_ACQUIRE)) {
+            uint32_t applied = 0;
+            memcpy(&applied, (void *)(uintptr_t)(obj + 1292ull), 4);
+            __atomic_store_n(&g_fps_want_applied, (int)applied, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_fps_gfx_obj, obj, __ATOMIC_RELEASE);
+        }
+        __atomic_store_n(&g_fps_want_req, want, __ATOMIC_RELEASE);
+    }
+}
+/* f_7100cfd7ac applies the requested mode at the frame's end: commit the game's own mode with it */
+void h_gfx_mode_apply(Ctx *c) {
+    uint64_t obj = c->x[0];
+    f_7100cfd7ac(c);
+    if ((uint32_t)c->x[0] == 0 || !obj) return;
+    if (obj == __atomic_load_n(&g_fps_gfx_obj, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&g_fps_want_applied, __atomic_load_n(&g_fps_want_req, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+    } else {
+        uint32_t applied = 0;
+        memcpy(&applied, (void *)(uintptr_t)(obj + 1292ull), 4);
+        __atomic_store_n(&g_fps_want_req, (int)applied, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_fps_want_applied, (int)applied, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_fps_gfx_obj, obj, __ATOMIC_RELEASE);
+    }
+}
+/* f_7100d02e10 returns the applied mode. Only its caller f_7100cb4f20 (frames -> seconds) is told the game's own 1 */
+void h_fps_mode_get(Ctx *c) {
+    uint64_t lr = c->x[30];
+    f_7100d02e10(c);
+    if (lr != 0x7100cb4f58ull || (uint32_t)c->x[0] != 0) return;
+    uint64_t obj = b3_gfx_obj();
+    if (obj && obj == __atomic_load_n(&g_fps_gfx_obj, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_fps_want_applied, __ATOMIC_ACQUIRE) == 1) c->x[0] = 1;
 }
 /* f_7100c1f600(clock x0, step s0, measured w1): the main loop's per-frame clock, called just before the mode is chosen. It
  * stores the last frame's length in ms at clock+0xf0 and keeps the frame's step at clock+0xe0: with w1 = 1 (gameplay) a
@@ -777,6 +1008,7 @@ void fps_census(Ctx *c, uint64_t site, uint64_t field, uint64_t v, int code) {
  * moves at most 1 a visit (a test for an exact value is not passed over); what a limit holds back is owed to the next
  * visits (at most 8). WT_FPS_COUNTERS=0 keeps the stock 1 at any rate (tests: is a fault the sites'). The rules of
  * B2recomp's fps_patch.py (finding 134), written again for B3. */
+static int g_outer_half;                      /* h_frame_clock: a 30 fps scene's frame shown as one logic step */
 static int fc_sites_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("WT_FPS_COUNTERS"); v = !(e && !atoi(e)); } return v; }
 static float fc_stab[256];                  /* the step of update n at [n & 255] (fps_fs) */
 static uint64_t fc_gtab[256];               /* G of update n at [n & 255], stored before n is published: other threads read n, then its G */
@@ -823,6 +1055,9 @@ static void fc_limit(FcCnt *r, int64_t *de, int64_t keep) {
 uint32_t fps_ci(Ctx *c, uint64_t key, uint64_t field, uint32_t wb, int k, int sign) {
     (void)c;
     if (!fc_sites_on() || !g_upd) return (uint32_t)k;
+    /* (#470) 71006e12d8's countdowns run once a rendered frame, not once a logic step: in a 30 fps scene shown at 60 they
+     * moved twice as fast. Every other update there. */
+    if (key == 0x71006e1c2cull && g_outer_half && wb) return (g_upd & 1) ? (uint32_t)k : 0;
     FcCnt *r;
     int64_t de = fc_visit(key, field, &r), w = (int32_t)wb;
     /* at 0 a countdown takes the stock step and owes nothing: frames of 2+ below 60 fps would pile up there and cut the next
@@ -991,6 +1226,7 @@ void h_frame_clock(Ctx *c) {
     }
     test_witch_time(c);
     int fixed = (uint32_t)c->x[1] == 0, ride = state_flags() & 0x10000;
+    int scene_fixed = fixed && c->v[0].f[0] == 1.0f;   /* (#470) mode 2 loading passes 4.0: its step and frames are not a scene's */
     int rate = pace_rate(), below = rate > 0 && rate < 60;
     g_exact = fixed && ride && scene_playing(0xa142);
     /* s0 is 4.0 in the game's mode 2; at frame_rate <= 30 (or eva142 below 60) keep the console's 2-pass 30 Hz mode */
@@ -1015,7 +1251,7 @@ void h_frame_clock(Ctx *c) {
     {
         static float owed, avg;                    /* 30 Hz frames of real time the scene is behind, and its mean frame (scene_step.h) */
         static int was_fixed, frames;
-        if (fixed) {
+        if (scene_fixed) {
             float v, ms;
             uint32_t flags = state_flags();
             memcpy(&v, (void *)(uintptr_t)(obj + 0xe0), 4); memcpy(&ms, (void *)(uintptr_t)(obj + 0xf0), 4);
@@ -1032,11 +1268,12 @@ void h_frame_clock(Ctx *c) {
             if (!g_exact && !reset && ++frames % 600 == 0) printf("fixed-step clock: picture %.0f ms behind real time (avg frame %.1f ms, step %.3f)\n", owed * (1000.0f / 30.0f), avg * (1000.0f / 30.0f), k);
             v *= g_one_pass ? 2.0f * k : k;            /* one logic step: it is 2 of the 1/60 s ones of a 30 Hz frame */
             memcpy((void *)(uintptr_t)(obj + 0xe0), &v, 4);
-        } else {                                   /* gameplay's frames: a scene starts at the machine's frame rate */
+        } else if (!fixed) {                       /* gameplay's frames: a scene starts at the machine's frame rate */
             float ms; memcpy(&ms, (void *)(uintptr_t)(obj + 0xf0), 4);
             if (ms > 0.0f && ms == ms) scene_mean(&avg, ms / (1000.0f / 30.0f));
         }
-        was_fixed = fixed;
+        was_fixed = scene_fixed;
+        g_outer_half = scene_fixed && g_one_pass;
     }
     /* Gameplay (w1 = 1): keep real time down to 15 fps (4.0 ceiling, matching the game's 15 fps mode and scene_step.h;
      * stock f_7100c1f600 clamps at 2.0, slowing down below 30 fps — issue 210). Above 60 fps (uncap_on), also lower the

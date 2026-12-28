@@ -24,6 +24,10 @@ use std::path::Path;
 pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x7100b382c0, "morton_split32"),
     (0x7100d02de0, "fps_mode_set"),
+    (0x7100d02e10, "fps_mode_get"),
+    (0x7100cfd7ac, "gfx_mode_apply"),
+    (0x7100d03ac0, "sort48"),
+    (0x7100cca690, "euler_to_quat"),
     (0x7100c1f600, "frame_clock"),
     (0x71007e1fe4, "quad_walk"),
     (0x7100b20a20, "main_pass"),
