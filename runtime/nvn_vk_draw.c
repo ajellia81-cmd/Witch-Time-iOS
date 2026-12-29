@@ -8150,7 +8150,7 @@ static void dynres_tick(void) {
     int want = gfx_options()->upscaler, ui = -1;
     for (int i = 0; i < 4; i++) if (lv[i] == want) ui = i;      /* (60 % is not a choice) */
     if (want != user || gfx_options()->no_dynres || ui < 0) {      /* a new choice, off, or not one of ours: the chosen share */
-        if (g_dyn_mode >= 0) { g_dyn_mode = -1; cmd_wait_all(); rs_apply(); printf("nvn_vk_dynres: the scene back at the chosen share (%s)\n", gfx_options()->no_dynres ? "dynamic resolution off" : "a new choice"); }
+        if (g_dyn_mode >= 0) { g_dyn_mode = -1; cmd_submit(NULL, NULL); rs_apply(); printf("nvn_vk_dynres: the scene back at the chosen share (%s)\n", gfx_options()->no_dynres ? "dynamic resolution off" : "a new choice"); }
         user = want; top = cur = ui; hot = cool = 0; quiet = 240; ns0 = g_ts_ns;
         if (gfx_options()->no_dynres || ui < 0) return;
     }
@@ -8173,7 +8173,9 @@ static void dynres_tick(void) {
     LONG64 t0 = tk();
     cur = to; hot = cool = 0; quiet = 120;
     g_dyn_mode = cur == top ? -1 : lv[cur];
-    cmd_wait_all(); rs_apply();
+    /* [witchtime] submitted, not waited for: rs_apply keeps the old images until the GPU is done with them (waiting here
+     * drained the frames in flight: a 50 to 90 ms frame at each step on the device) */
+    cmd_submit(NULL, NULL); rs_apply();
     g_slow_step = (int)(share[cur] * 100.0f + 0.5f);
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     printf("nvn_vk_dynres: GPU %.1f ms a frame: the scene at %.0f %% of the iPhone's resolution (chosen %.0f %%; the step took %.0f ms)\n", ms, share[cur] * 100, share[top] * 100, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
