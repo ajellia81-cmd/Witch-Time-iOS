@@ -890,6 +890,7 @@ static LONG64 g_ts_n;
 static float g_fr_gpu[FRSTAT_N], g_fr_wall[FRSTAT_N];
 static uint8_t g_fr_fight[FRSTAT_N];
 static LONG64 g_cur_frame, g_battle_frames;
+static int g_slow_step;                            /* [witchtime] dynres_tick stepped before this frame: the new share in %, 0 = no step */
 /* [Recomps#1] finding 145, TEST ONLY: WT_VK_CUTC_ALT=1: its pieces are off in every other 300-frame stretch (the ones whose
  * "frames X..X+300" lines have X / 300 odd), to compare on and off with the same load on the PC */
 int nvn_vk_cutc_live(void) {
@@ -8173,6 +8174,7 @@ static void dynres_tick(void) {
     cur = to; hot = cool = 0; quiet = 120;
     g_dyn_mode = cur == top ? -1 : lv[cur];
     cmd_wait_all(); rs_apply();
+    g_slow_step = (int)(share[cur] * 100.0f + 0.5f);
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     printf("nvn_vk_dynres: GPU %.1f ms a frame: the scene at %.0f %% of the iPhone's resolution (chosen %.0f %%; the step took %.0f ms)\n", ms, share[cur] * 100, share[top] * 100, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
 #endif
@@ -8462,6 +8464,29 @@ swap: ;
             }
             g_fu_fr_n = g_fu_fr_linked = g_fu_fr_made = g_fu_fr_tk = g_fu_fr_newsig = 0;
         }
+#ifdef WT_IOS
+        {   /* [witchtime] late frames: each frame over 20 ms between presents, told 6 frames later (its GPU time is read back by then) */
+            static struct { LONG64 f; float wall, cpu, wait, present, pipe, tex, scale; int step, fight; } q[16];
+            static LONG64 last[4]; static int told;
+            LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+            double k = 1000.0 / (double)fq.QuadPart;
+            static const int ix[4] = {3, 0, 4, 5};
+            float d[4];
+            for (int i = 0; i < 4; i++) { d[i] = (float)((double)(g_tm[ix[i]] - last[i]) * k); last[i] = g_tm[ix[i]]; }
+            int n = (int)(frame & 15);
+            q[n].f = frame; q[n].wall = t_prev ? (float)((double)(t_now - t_prev) * k) : 0.0f;
+            q[n].cpu = d[0]; q[n].wait = d[1]; q[n].present = d[2]; q[n].pipe = d[3]; q[n].tex = (float)((double)g_up_fr_tk * k);
+            q[n].scale = rs_render_scale(); q[n].step = g_slow_step; q[n].fight = battle; g_slow_step = 0;
+            int m = (int)((frame - 6) & 15);
+            LONG64 f = q[m].f;
+            if (frame >= 6 && f == frame - 6 && f > 0 && f < FRSTAT_N && q[m].wall > 20.0f && q[m].wall < 500.0f && told < 400) {
+                told++;
+                printf("wt_slow: frame %lld (%s): %.1f ms | GPU %.1f ms (frame before %.1f) | render thread: replay %.1f, GPU wait %.1f, present %.1f, pipelines %.1f, textures %.1f | scene scale %.3f%s\n",
+                       (long long)f, q[m].fight ? "fight" : "no fight", q[m].wall, g_fr_gpu[f], g_fr_gpu[f - 1], q[m].cpu, q[m].wait, q[m].present, q[m].pipe, q[m].tex, q[m].scale,
+                       q[m].step || q[(m + 15) & 15].step ? " | resolution step" : "");
+            }
+        }
+#endif
         t_prev = t_now;
         g_cur_frame = frame + 1;
     }
