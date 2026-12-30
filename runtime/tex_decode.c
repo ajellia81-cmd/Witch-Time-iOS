@@ -7,6 +7,9 @@
 #include <string.h>
 #include <math.h>
 #include "tex_decode.h"
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#endif
 
 unsigned tex_astc_hdr_blocks, tex_astc_bad_blocks;
 
@@ -208,29 +211,52 @@ size_t tex_bl_offset(int x, int y, int z, int wbytes, int hrows, int bh_log2, in
          + (size_t)(z & ((1 << bd_log2) - 1)) * ((size_t)512 << bh_log2) + (size_t)(gy & ((1 << bh_log2) - 1)) * 512 + gob_offset(x & 63, y & 7);
 }
 
-/* Copies a row of wbytes between linear memory and a GOB row; 16-byte runs are contiguous in a GOB. */
+/* Copies a row of wbytes between linear memory and a GOB row; 16-byte runs are contiguous in a GOB.
+ * A whole run is a copy of a fixed size (one vector load and store), not a call to memcpy. */
 static void bl_row(uint8_t *lin, uint8_t *bl, int wbytes, int y, size_t block, int to_linear) {
     int x = 0;
-    while (x < wbytes) {
-        int n = 16 - (x & 15);
-        if (n > wbytes - x) n = wbytes - x;
+    for (; x + 16 <= wbytes; x += 16) {
         uint8_t *g = bl + (size_t)(x >> 6) * block + gob_offset(x & 63, y & 7);
-        if (to_linear) memcpy(lin + x, g, (size_t)n); else memcpy(g, lin + x, (size_t)n);
-        x += n;
+        if (to_linear) memcpy(lin + x, g, 16); else memcpy(g, lin + x, 16);
+    }
+    if (x < wbytes) {
+        uint8_t *g = bl + (size_t)(x >> 6) * block + gob_offset(x & 63, y & 7);
+        if (to_linear) memcpy(lin + x, g, (size_t)(wbytes - x)); else memcpy(g, lin + x, (size_t)(wbytes - x));
     }
 }
+
+typedef struct { uint8_t *linear, *bl; int wbytes, hrows, bh_log2, bd_log2, to_linear, rows, band; size_t block, rob, slice; } BlCopy;
+
+/* Band n of the copy: `band` rows of the linear image, counted through the slices. Bands do not overlap. */
+static void bl_band(void *ctx, size_t n) {
+    const BlCopy *c = ctx;
+    int r = (int)n * c->band, end = r + c->band;
+    if (end > c->rows) end = c->rows;
+    for (; r < end; r++) {
+        int z = r / c->hrows, y = r % c->hrows, gy = y >> 3;
+        uint8_t *b = c->bl + (size_t)(z >> c->bd_log2) * c->slice + (size_t)(gy >> c->bh_log2) * c->rob
+                   + (size_t)(z & ((1 << c->bd_log2) - 1)) * ((size_t)512 << c->bh_log2) + (size_t)(gy & ((1 << c->bh_log2) - 1)) * 512;
+        bl_row(c->linear + (size_t)r * c->wbytes, b, c->wbytes, y, c->block, c->to_linear);
+    }
+}
+
+#define BL_PAR_BYTES (128 * 1024)      /* a smaller level is not worth waking other cores for */
+#define BL_BANDS 8
 
 static void bl_copy(void *linear, void *bl, int wbytes, int gobs_x_in, int hrows, int depth, int bh_log2, int bd_log2, int to_linear) {
     size_t gobs_x = gobs_x_in ? (size_t)gobs_x_in : ((size_t)wbytes + 63) / 64, block = (size_t)512 << (bh_log2 + bd_log2), rob = block * gobs_x;
     size_t slice = rob * (((size_t)hrows + (8 << bh_log2) - 1) >> (3 + bh_log2));
-    int z, y;
-    for (z = 0; z < depth; z++)
-        for (y = 0; y < hrows; y++) {
-            int gy = y >> 3;
-            uint8_t *b = (uint8_t *)bl + (size_t)(z >> bd_log2) * slice + (size_t)(gy >> bh_log2) * rob
-                       + (size_t)(z & ((1 << bd_log2) - 1)) * ((size_t)512 << bh_log2) + (size_t)(gy & ((1 << bh_log2) - 1)) * 512;
-            bl_row((uint8_t *)linear + ((size_t)z * hrows + y) * wbytes, b, wbytes, y, block, to_linear);
-        }
+    BlCopy c = {linear, bl, wbytes, hrows, bh_log2, bd_log2, to_linear, hrows * depth, hrows * depth, block, rob, slice};
+    if (c.rows <= 0) return;
+#ifdef __APPLE__
+    /* a new scene reads tens of MB of textures within one frame: a large level is split between the cores */
+    if (to_linear && (size_t)wbytes * (size_t)c.rows >= BL_PAR_BYTES) {
+        c.band = (c.rows + BL_BANDS - 1) / BL_BANDS;
+        dispatch_apply_f((size_t)((c.rows + c.band - 1) / c.band), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &c, bl_band);
+        return;
+    }
+#endif
+    bl_band(&c, 0);
 }
 
 void tex_bl_to_linear(void *dst, const void *src, int wbytes, int hrows, int depth, int bh_log2, int bd_log2) {
