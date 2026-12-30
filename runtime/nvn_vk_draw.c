@@ -6007,6 +6007,7 @@ static int draw_prepare(unsigned prim) {
                     v->tbind_hash = bh; v->tbind_ok = 1;
                 }
                 TSK(v->tbind_hash);
+                if (v->images) TSK((uint64_t)(unsigned)sx[j]);      /* Affogato #39: a storage image's binding depends on the stage */
             }      /* session 9: one layout for every pipeline: the binding numbers tell the lists apart */
             for (int i = 0; i < g_ndtex; i++) { TSK((uintptr_t)g_dtex[i].view); TSK((uintptr_t)g_dtex[i].smp); TSK(g_dtex[i].layout); }
 #undef TSK

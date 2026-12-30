@@ -4619,14 +4619,22 @@ static void spool_initialize(Ctx *c) {                 /* (pool, memoryPool, off
     sp->used = calloc((size_t)sp->count + 1, 1);
     RET(1);
 }
+static void pool_reg_note(int same) {                  /* under g_pool_lock: how often a registration repeats the entry */
+    static unsigned long long n, kept;
+    n++; kept += same != 0;
+    if (!(n & 0xffff)) printf("nvn_pool: %llu registrations, %llu unchanged (handle caches kept)\n", n, kept);
+}
 static void spool_register(Ctx *c) {                   /* (pool, id, sampler) or (pool, id, samplerBuilder): same contents */
     gl_barrier();
     SamplerPool *sp = hobj(A0, K_SPOOL);
     if (!sp || (uint32_t)A1 >= (uint32_t)sp->count || !A2) return;
+    SamplerParams np;
+    memcpy(&np, P(A2), sizeof np);
     AcquireSRWLockExclusive(&g_pool_lock);
-    memcpy(&sp->e[(uint32_t)A1], P(A2), sizeof(SamplerParams));
-    sp->used[(uint32_t)A1] = 1;
-    g_pool_gen++;
+    /* Affogato #39: the same sampler registered again changes nothing: the renderer's handle caches stay */
+    int same = sp->used[(uint32_t)A1] && !memcmp(&sp->e[(uint32_t)A1], &np, sizeof np);
+    if (!same) { sp->e[(uint32_t)A1] = np; sp->used[(uint32_t)A1] = 1; g_pool_gen++; }
+    pool_reg_note(same);
     ReleaseSRWLockExclusive(&g_pool_lock);
 }
 
@@ -4794,8 +4802,11 @@ static void tpool_register(Ctx *c) {                   /* (pool, id, texture, vi
     e.tex = hobj(A2, K_TEX);
     if (A3) memcpy(&e.view, P(A3), sizeof e.view);
     AcquireSRWLockExclusive(&g_pool_lock);
-    tp->e[(uint32_t)A1] = e;
-    g_pool_gen++;
+    /* Affogato #39: the same texture and view again change nothing (e is zeroed above, padding included; a new texture at
+     * the same guest address is a new host record, so its pointer differs) */
+    int same = !memcmp(&tp->e[(uint32_t)A1], &e, sizeof e);
+    if (!same) { tp->e[(uint32_t)A1] = e; g_pool_gen++; }
+    pool_reg_note(same);
     ReleaseSRWLockExclusive(&g_pool_lock);
 }
 
