@@ -891,6 +891,14 @@ static float g_fr_gpu[FRSTAT_N], g_fr_wall[FRSTAT_N];
 static uint8_t g_fr_fight[FRSTAT_N];
 static LONG64 g_cur_frame, g_battle_frames;
 static int g_slow_step;                            /* [witchtime] dynres_tick stepped before this frame: the new share in %, 0 = no step */
+static LONG64 g_slow_submit_tk;                    /* [witchtime] in vkQueueSubmit (MoltenVK encodes the Metal commands there) */
+#ifdef WT_IOS
+#define TMD() 1                                    /* every draw is timed: a single late frame needs its own figure (wt_slow2) */
+#define TMW 1
+#else
+#define TMD() !(g_tm_draw++ & 7)                    /* one draw in 8 */
+#define TMW 8
+#endif
 /* [Recomps#1] finding 145, TEST ONLY: WT_VK_CUTC_ALT=1: its pieces are off in every other 300-frame stretch (the ones whose
  * "frames X..X+300" lines have X / 300 odd), to compare on and off with the same load on the PC */
 int nvn_vk_cutc_live(void) {
@@ -1132,7 +1140,7 @@ static uint64_t cmd_submit(VkSemaphore wait, VkSemaphore signal) {
     if (signal) { sb.signalSemaphoreCount = 1; sb.pSignalSemaphores = &signal; }
     sb.commandBufferCount = ncb; sb.pCommandBuffers = cbs;
     g_bc_sub_slot = R.cur;
-    VKC(vkQueueSubmit(V.queue, 1, &sb, s->fence));
+    { LONG64 ts = tk(); VKC(vkQueueSubmit(V.queue, 1, &sb, s->fence)); g_slow_submit_tk += tk() - ts; }
     g_bc_sub_slot = -1;
     s->pending = 1; s->serial = ++R.serial;
     { static uint32_t sub; s->ck0 = sub; s->ck1 = sub = g_ckn; }      /* WT_VK_CHECKPOINTS: this submission's records */
@@ -6913,7 +6921,7 @@ static void exec(const Cmd *m, int depth) {
         break;
     }
     case OP_DRAW_ARRAYS:
-        { int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * 8; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } shlog_draw(ok, m, 0); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
+        { int tmd = TMD(); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * TMW; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } shlog_draw(ok, m, 0); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         vkCmdDraw(R.cmd, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], (uint32_t)a[3]);
         if (drawlog_on()) printf("DLI f%lld arrays first %u count %u instances %u base instance %u\n", nvn_front_frame_next(), (unsigned)a[1], (unsigned)a[2], (unsigned)a[4], (unsigned)a[3]);
         if (g_dump_on) dump_each();
@@ -6937,7 +6945,7 @@ static void exec(const Cmd *m, int depth) {
         else if (vrc_ib && vrc_use() && !vrc_cb_touch(a[3], ib_bytes)) ikept = vrc_ref(a[3], ib_bytes, &ib);
         else buf_ref(a[3], ib_bytes, (uint64_t)1 << t, &ib);    /* before the draw is prepared: a ring wrap submits */
         if (ikept) ikept->busy = R.serial + 2;
-        { int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * 8; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } shlog_draw(ok, m, 1); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
+        { int tmd = TMD(); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * TMW; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 1, &ib); } shlog_draw(ok, m, 1); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         if (ikept) ikept->busy = R.serial + 1;
         VkIndexType it = t == 0 && !wide ? VK_INDEX_TYPE_UINT8_EXT : t <= 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
         if (!dsh_on() || !g_dsh_ib_ok || g_dsh_ib != ib.buf || g_dsh_iboff != ib.off || g_dsh_it != it) {
@@ -7029,7 +7037,7 @@ static void exec(const Cmd *m, int depth) {
         }
         if ((gcount || grecs) && R.pass_stores) pass_end();      /* a store earlier in this pass may be what the GPU reads: storage_barrier covers INDIRECT_COMMAND_READ */
         g_dp_potential = gcount || grecs || have_count;
-        int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * 8;
+        int tmd = TMD(); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * TMW;
         g_dp_potential = 0;
         if (!ok) { R.frame_skipped += n; nvn_front_count(1, n); break; }
         if (ikept) ikept->busy = R.serial + 1;
@@ -8469,7 +8477,7 @@ swap: ;
         }
 #ifdef WT_IOS
         {   /* [witchtime] late frames: each frame over 20 ms between presents, told 6 frames later (its GPU time is read back by then) */
-            static struct { LONG64 f; float wall, cpu, wait, present, pipe, tex, scale; int step, fight; } q[16];
+            static struct { LONG64 f; float wall, cpu, wait, present, pipe, tex, scale; int step, fight; float disp, mod, draw, scan, sub, upmb, copymb; int ntex; } q[16];
             static LONG64 last[4]; static int told;
             LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
             double k = 1000.0 / (double)fq.QuadPart;
@@ -8480,6 +8488,16 @@ swap: ;
             q[n].f = frame; q[n].wall = t_prev ? (float)((double)(t_now - t_prev) * k) : 0.0f;
             q[n].cpu = d[0]; q[n].wait = d[1]; q[n].present = d[2]; q[n].pipe = d[3]; q[n].tex = (float)((double)g_up_fr_tk * k);
             q[n].scale = rs_render_scale(); q[n].step = g_slow_step; q[n].fight = battle; g_slow_step = 0;
+            {   static const int jx[4] = {2, 6, 8, 9};      /* dispatch, modules, draw preparation, look-ahead scan */
+                static LONG64 lj[4], lsub, lcopy;
+                float e[4];
+                for (int i = 0; i < 4; i++) { e[i] = (float)((double)(g_tm[jx[i]] - lj[i]) * k); lj[i] = g_tm[jx[i]]; }
+                q[n].disp = e[0]; q[n].mod = e[1]; q[n].draw = e[2]; q[n].scan = e[3];
+                q[n].sub = (float)((double)(g_slow_submit_tk - lsub) * k); lsub = g_slow_submit_tk;
+                LONG64 copy = g_rp_bytes + g_vs[12];
+                q[n].copymb = (float)((double)(copy - lcopy) / 1048576.0); lcopy = copy;
+                q[n].upmb = (float)((double)g_up_fr_bytes / 1048576.0); q[n].ntex = g_up_fr_n;
+            }
             int m = (int)((frame - 6) & 15);
             LONG64 f = q[m].f;
             if (frame >= 6 && f == frame - 6 && f > 0 && f < FRSTAT_N && q[m].wall > 20.0f && q[m].wall < 500.0f && told < 400) {
@@ -8487,6 +8505,8 @@ swap: ;
                 printf("wt_slow: frame %lld (%s): %.1f ms | GPU %.1f ms (frame before %.1f) | render thread: replay %.1f, GPU wait %.1f, present %.1f, pipelines %.1f, textures %.1f | scene scale %.3f%s\n",
                        (long long)f, q[m].fight ? "fight" : "no fight", q[m].wall, g_fr_gpu[f], g_fr_gpu[f - 1], q[m].cpu, q[m].wait, q[m].present, q[m].pipe, q[m].tex, q[m].scale,
                        q[m].step || q[(m + 15) & 15].step ? " | resolution step" : "");
+                printf("wt_slow2: frame %lld: dispatch %.1f, draw preparation %.1f (textures in it), modules %.1f, look-ahead %.1f, submit %.1f ms | %d textures %.1f MB, buffers copied %.1f MB\n",
+                       (long long)f, q[m].disp, q[m].draw, q[m].mod, q[m].scan, q[m].sub, q[m].ntex, q[m].upmb, q[m].copymb);
             }
         }
 #endif
