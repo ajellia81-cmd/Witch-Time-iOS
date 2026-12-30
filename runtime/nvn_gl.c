@@ -4622,7 +4622,7 @@ static void spool_initialize(Ctx *c) {                 /* (pool, memoryPool, off
 static void pool_reg_note(int same) {                  /* under g_pool_lock: how often a registration repeats the entry */
     static unsigned long long n, kept;
     n++; kept += same != 0;
-    if (!(n & 0xffff)) printf("nvn_pool: %llu registrations, %llu unchanged (handle caches kept)\n", n, kept);
+    if (n == 1 || !(n & 0xfff)) printf("nvn_pool: %llu registrations, %llu unchanged (handle caches kept)\n", n, kept);
 }
 static void spool_register(Ctx *c) {                   /* (pool, id, sampler) or (pool, id, samplerBuilder): same contents */
     gl_barrier();
