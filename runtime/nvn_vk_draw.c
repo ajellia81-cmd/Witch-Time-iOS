@@ -8166,8 +8166,10 @@ static void dynres_tick(void) {
     if (g_ts_on <= 0 || pcmenu_is_open()) { ns0 = g_ts_ns; return; }
     if (quiet > 0) { quiet--; ns0 = g_ts_ns; fr = 0; return; }
     /* [witchtime] half-second windows (ceedd2a8: 3 s over the line before the step, 1 % low 30 fps; a step now costs a frame,
-     * not 300 ms): down after 1 s over 15.5 ms, or at once over 17.5 (already late); up after 15 s with room */
-    if (++fr < 30) return;
+     * not 300 ms): down after 1 s over 15.5 ms, or at once over 17.5 (already late); up after 15 s with room.
+     * c8026d0c: a fight's onset stayed at 20 to 23 ms for seconds (57 to 59 fps) before the step: third-of-a-second windows,
+     * down after two over 15.5 ms (at once over 17.5), and the next step down judged after 1 s */
+    if (++fr < 20) return;
     double ms = (g_ts_ns - ns0) / 1e6 / (double)fr;
     ns0 = g_ts_ns; fr = 0;
     if (ms > 40.0) { hot = cool = 0; return; }     /* [witchtime] a load or a stall (83d17208: 50 ms "a frame" after the menu closed), not the scene's cost */
@@ -8176,11 +8178,12 @@ static void dynres_tick(void) {
     else {
         hot = 0;
         float k = cur > top ? (share[cur - 1] * share[cur - 1]) / (share[cur] * share[cur]) : 99.0f;
-        if (cur > top && ms * k < 13.5) { if (++cool >= 30) to = cur - 1; } else cool = 0;
+        if (cur > top && ms * k < 13.5) { if (++cool >= 45) to = cur - 1; } else cool = 0;
     }
     if (to < 0) return;
     LONG64 t0 = tk();
-    cur = to; hot = cool = 0; quiet = 120;
+    quiet = to > cur ? 60 : 120;             /* a step down is judged again sooner than a step up */
+    cur = to; hot = cool = 0;
     g_dyn_mode = cur == top ? -1 : lv[cur];
     /* [witchtime] submitted, not waited for: rs_apply keeps the old images until the GPU is done with them (waiting here
      * drained the frames in flight: a 50 to 90 ms frame at each step on the device) */
