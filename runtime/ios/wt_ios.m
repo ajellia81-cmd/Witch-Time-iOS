@@ -282,6 +282,39 @@ double ios_display_hz(void) { double h = g_rate_now; return h > 0 ? (h > 100 ? 1
 @end
 static CADisplayLink *g_rate_link;
 static int g_rate_hz;
+/* [witchtime] the screen's refreshes for the game's clock (display.c display_ios_vblank), on a thread of their own so the
+ * window's events cannot delay them */
+void display_ios_vblank(double age);
+@interface WTVblank : NSObject
+@end
+@implementation WTVblank {
+    int _hz;
+}
+- (void)tick:(CADisplayLink *)l {
+    int hz = g_rate_hz;
+    if (hz > 0 && hz != _hz) {
+        _hz = hz;
+        if (@available(iOS 15.0, *)) l.preferredFrameRateRange = CAFrameRateRangeMake(hz, hz, hz);
+        else l.preferredFramesPerSecond = hz;
+    }
+    display_ios_vblank(CACurrentMediaTime() - l.timestamp);
+}
+@end
+static void vblank_start(void) {
+    const char *e = getenv("WT_VBLANK");
+    if (e && !atoi(e)) return;
+    NSThread *t = [[NSThread alloc] initWithBlock:^{
+        @autoreleasepool {
+            WTVblank *target = [WTVblank new];
+            CADisplayLink *l = [CADisplayLink displayLinkWithTarget:target selector:@selector(tick:)];
+            [l addToRunLoop:NSRunLoop.currentRunLoop forMode:NSRunLoopCommonModes];
+            [NSRunLoop.currentRunLoop run];
+        }
+    }];
+    t.name = @"wt-vblank";
+    t.qualityOfService = NSQualityOfServiceUserInteractive;
+    [t start];
+}
 static int frame_rate_setting(void) {                     /* graphics.ini as the runtime read it at the start (frame_rate applies at the next start) */
     char p[1200], line[512];
     int fr = 60, fg = 0;                                   /* iOS's defaults (gfx_options.c): 60 and frame generation (120 on the screen) */
@@ -322,6 +355,8 @@ static void ask_rate(void) {
         target = [WTRate new];
         g_rate_link = [CADisplayLink displayLinkWithTarget:target selector:@selector(tick:)];
         [g_rate_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        rate_set(hz);
+        vblank_start();
     }
     rate_set(hz);
 }
@@ -1028,6 +1063,7 @@ int main(int argc, char *argv[]) {
     setenv("WT_VK_CLOUD_SCALE", "1.0", 0);   /* the clouds' volumetric pass (tessellated) at its 520x360 as on the console, not 4 x (2.77 x the scene's 1.47) */
     setenv("WT_VK_PASSWHY", "1", 0);        /* where the passes end (the scene pass is begun 6 times a frame in fights), in the report written when the app leaves the screen */
     setenv("WT_VK_GPUTIME", "1", 0);         /* GPU time per frame and per pass, in the report written when the app leaves the screen */
+    setenv("WT_PACESTAT", "1", 0);          /* every 600 frames in the log: how many refreshes each frame was on the screen */
     setenv("WT_VK_PASSTIME", "1", 0);       /* pipelines of a new area: 191 draws left out for half a second with 3 (A20 Pro: 6 cores) */
     {   CGRect nb = UIScreen.mainScreen.nativeBounds;     /* pixels, portrait */
         int w = (int)nb.size.width, h = (int)nb.size.height;

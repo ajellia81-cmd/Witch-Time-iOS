@@ -206,6 +206,9 @@ static void precise_wait_until(LONGLONG target, HANDLE timer) {
 }
 static DWORD WINAPI vblank_thread(LPVOID arg) {
     (void)arg;
+#ifdef WT_IOS
+    return 0;      /* [witchtime] iOS: the vblanks come from a CADisplayLink (display_ios_vblank, below) */
+#endif
     HMODULE gdi = LoadLibraryA("gdi32.dll");
     LONG (WINAPI *open_adapter)(KmtOpenAdapterFromHdc *) = gdi ? (void *)GetProcAddress(gdi, "D3DKMTOpenAdapterFromHdc") : NULL;
     LONG (WINAPI *wait_vblank)(const KmtWaitVblank *) = gdi ? (void *)GetProcAddress(gdi, "D3DKMTWaitForVerticalBlankEvent") : NULL;
@@ -268,6 +271,48 @@ static DWORD WINAPI vblank_thread(LPVOID arg) {
         WakeAllConditionVariable(&g_vb_cv);
     }
 }
+#ifdef WT_IOS
+/* [witchtime] iOS: one screen refresh, from a CADisplayLink on a thread of its own (runtime/ios/wt_ios.m); age = seconds
+ * since that refresh. It feeds the same count, time and period the D3DKMT thread does on Windows, so vsync = auto locks
+ * the refresh clock to the screen (pace_try_lock) instead of running a 60 Hz clock of its own beside it, which drifts over
+ * the screen's refreshes: frames shown twice or not at all while the counter says 60 fps. WT_VBLANK=0: as before. */
+void display_ios_vblank(double age) {
+    static LONGLONG prev, first[24];
+    static int nfirst, odd;
+    if (!g_freq.QuadPart || old_pacing()) return;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    LONGLONG at = now.QuadPart - (LONGLONG)(age * (double)g_freq.QuadPart), dt = prev ? at - prev : 0;
+    if (prev && dt <= 0) return;
+    prev = at;
+    LONG64 steps = 1;
+    if (g_vb_state != 2) {
+        if (g_vb_state == 0) InterlockedExchange(&g_vb_state, 1);
+        if (dt > 0 && dt < g_freq.QuadPart / 20) first[nfirst++] = dt;
+        if (nfirst == 24) {
+            for (int i = 1; i < 24; i++) { LONGLONG v = first[i]; int k = i; while (k > 0 && first[k - 1] > v) { first[k] = first[k - 1]; k--; } first[k] = v; }
+            AcquireSRWLockExclusive(&g_vb_lock);
+            g_vb_period = (double)(first[11] + first[12]) / 2.0;
+            ReleaseSRWLockExclusive(&g_vb_lock);
+            printf("display: screen refresh measured %.3f Hz (CADisplayLink, median of 24 intervals)\n", (double)g_freq.QuadPart / g_vb_period);
+            nfirst = 0;
+            InterlockedExchange(&g_vb_state, 2);
+        }
+    } else if (dt > 0) {
+        double r = (double)dt / g_vb_period;
+        steps = r < 240.0 ? (LONG64)(r + 0.5) : 240;
+        if (steps < 1) steps = 1;
+        if (steps <= 4 && r / (double)steps > 0.9 && r / (double)steps < 1.1) g_vb_period += ((double)dt / (double)steps - g_vb_period) * 0.01;
+        odd = r < 0.75 || r > 1.5 ? odd + 1 : 0;
+        if (odd >= 60) { g_vb_period = (double)dt; steps = 1; odd = 0; printf("display: the screen's refresh changed to %.1f Hz\n", (double)g_freq.QuadPart / g_vb_period); }
+    }
+    AcquireSRWLockExclusive(&g_vb_lock);
+    g_vb_count += steps;
+    g_vb_qpc = at;
+    ReleaseSRWLockExclusive(&g_vb_lock);
+    WakeAllConditionVariable(&g_vb_cv);
+}
+#endif
 static void pace_options(void) {
     if (g_pace_want >= 0) return;
     const char *e = getenv("WT_PACE"), *h = getenv("WT_PACE_HOLD"), *p = getenv("WT_PACE_PHASE");
