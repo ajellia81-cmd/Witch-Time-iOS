@@ -8172,13 +8172,15 @@ static void dynres_tick(void) {
     /* [witchtime] half-second windows (ceedd2a8: 3 s over the line before the step, 1 % low 30 fps; a step now costs a frame,
      * not 300 ms): down after 1 s over 15.5 ms, or at once over 17.5 (already late); up after 15 s with room.
      * c8026d0c: a fight's onset stayed at 20 to 23 ms for seconds (57 to 59 fps) before the step: third-of-a-second windows,
-     * down after two over 15.5 ms (at once over 17.5), and the next step down judged after 1 s */
+     * down after two over 15.5 ms (at once over 17.5).
+     * ebe1332e: 80 to 70 to 60 took 2 to 3 s at 22 to 27 ms (44 and 49 fps): over 20 ms two levels at once, and the next step
+     * down judged after half a second */
     if (++fr < 20) return;
     double ms = (g_ts_ns - ns0) / 1e6 / (double)fr;
     ns0 = g_ts_ns; fr = 0;
     if (ms > 40.0) { hot = cool = 0; return; }     /* [witchtime] a load or a stall (83d17208: 50 ms "a frame" after the menu closed), not the scene's cost */
     int to = -1;
-    if (ms > 15.5) { cool = 0; if ((++hot >= 2 || ms > 17.5) && cur < 4) to = cur + 1; }
+    if (ms > 15.5) { cool = 0; if ((++hot >= 2 || ms > 17.5) && cur < 4) to = ms > 20.0 && cur < 3 ? cur + 2 : cur + 1; }
     else {
         hot = 0;
         float k = cur > top ? (share[cur - 1] * share[cur - 1]) / (share[cur] * share[cur]) : 99.0f;
@@ -8186,7 +8188,7 @@ static void dynres_tick(void) {
     }
     if (to < 0) return;
     LONG64 t0 = tk();
-    quiet = to > cur ? 60 : 120;             /* a step down is judged again sooner than a step up */
+    quiet = to > cur ? 30 : 120;             /* a step down is judged again sooner than a step up */
     cur = to; hot = cool = 0;
     g_dyn_mode = cur == top ? -1 : lv[cur];
     /* [witchtime] submitted, not waited for: rs_apply keeps the old images until the GPU is done with them (waiting here
