@@ -1444,7 +1444,9 @@ static float rs_scale(void) {
         if (v > RS_MAX) v = RS_MAX;
         g_rs_mode = g_dyn_mode >= 0 ? g_dyn_mode : gfx_options()->upscaler;      /* [witchtime] iOS: dynres_tick's step, else the chosen mode */
         float r = v / fsr_ratio(g_rs_mode);
-        g_rs_r = r >= 1.0f ? r : v < 1.0f ? v : 1.0f;
+        /* [witchtime] dynres_tick's last step (60 %, mode 24) may go below the game's own size (0.88 at 1.467, about the Switch
+         * docked); every other choice still stops at 1.0 */
+        g_rs_r = r >= 1.0f || g_rs_mode == 24 ? r : v < 1.0f ? v : 1.0f;
         MemoryBarrier();                            /* the workers read RS_ON: both scales before g_rs says they are made */
         g_rs = v;
     }
@@ -1488,7 +1490,9 @@ static int rs_extra_class(int w, int h) { return w == 520 && h == 360; }
 static float rs_extra_scale(float base) {
     static float cap = -1;
     if (cap < 0) { const char *e = getenv("WT_VK_CLOUD_SCALE"); cap = e ? (float)atof(e) : 1e9f; }
-    float v = base >= 1.0f ? base * (1440.0f / 520.0f) : base;      /* below 1.0 the player asked for less work */
+    /* below 1.0 the player asked for less work; dynres_tick's last step alone (the picture still at 1.0 or above) keeps the
+     * clouds' size (at 520x360 their edge steps in blocks, issue 207) */
+    float v = base >= 1.0f || rs_scale() >= 1.0f ? base * (1440.0f / 520.0f) : base;
     if (v > cap) v = cap;
     return v < 1.0f && base >= 1.0f ? 1.0f : v;
 }
