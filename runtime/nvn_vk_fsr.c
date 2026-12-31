@@ -160,6 +160,27 @@ static const char k_fsr_sharp[] =
     "  c /= max(1.0 - max(c.r, max(c.g, c.b)), 1.0 / 65536.0);\n"
     "  imageStore(dst, p, vec4(c, texelFetch(src, p, 0).a));\n}\n";
 
+/* [witchtime] iOS: anti-aliasing for the lowered scene shares (70 and 60 %), at the scene's size before the step up
+ * (fsr_late_run). One pass after the console variant of FXAA 3.11 (Timothy Lottes, NVIDIA): four diagonal taps find an
+ * edge, up to four more blend along it; a flat texel is passed through. Luma on c / (1 + max(c)), its square root. */
+static const char k_fsr_fxaa[] =
+    "#version 450\n#extension GL_EXT_samplerless_texture_functions : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform texture2D src;\nlayout(set = 0, binding = 1) writeonly uniform image2D dst;\n"
+    "layout(set = 0, binding = 1001) uniform sampler lin;\n"
+    "float luma(vec3 c) {\n  c = max(c, vec3(0.0));\n  return sqrt(dot(c / (1.0 + max(c.r, max(c.g, c.b))), vec3(0.299, 0.587, 0.114)));\n}\n"
+    "vec3 at(vec2 uv) { return textureLod(sampler2D(src, lin), uv, 0.0).rgb; }\n"
+    "void main() {\n  ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = imageSize(dst);\n  if (p.x >= n.x || p.y >= n.y) return;\n"
+    "  vec2 px = 1.0 / vec2(n), uv = (vec2(p) + 0.5) * px;\n  vec4 m = texelFetch(src, p, 0);\n"
+    "  float nw = luma(at(uv + vec2(-0.5, -0.5) * px)), ne = luma(at(uv + vec2(0.5, -0.5) * px)) + 1.0 / 384.0;\n"
+    "  float sw = luma(at(uv + vec2(-0.5, 0.5) * px)), se = luma(at(uv + vec2(0.5, 0.5) * px)), lm = luma(m.rgb);\n"
+    "  float mx = max(max(nw, ne), max(sw, se)), mn = min(min(nw, ne), min(sw, se));\n"
+    "  if (max(mx, lm) - min(mn, lm) < max(0.05, mx * 0.125)) { imageStore(dst, p, m); return; }\n"
+    "  vec2 d = vec2((sw + se) - (nw + ne), (nw + sw) - (ne + se));\n  if (dot(d, d) < 1e-8) { imageStore(dst, p, m); return; }\n"
+    "  d = normalize(d);\n  vec2 d2 = clamp(d / (8.0 * max(min(abs(d.x), abs(d.y)), 1e-4)), vec2(-2.0), vec2(2.0));\n"
+    "  vec3 a = 0.5 * (at(uv - d * 0.5 * px) + at(uv + d * 0.5 * px));\n"
+    "  vec3 b = 0.5 * a + 0.25 * (at(uv - d2 * 2.0 * px) + at(uv + d2 * 2.0 * px));\n"
+    "  float lb = luma(b);\n  imageStore(dst, p, vec4(lb < mn || lb > mx ? a : b, m.a));\n}\n";
+
 static const char *fsr_file(const char *name) {
     for (size_t i = 0; i < sizeof k_fsr_files / sizeof k_fsr_files[0]; i++) if (!strcmp(k_fsr_files[i].name, name)) return k_fsr_files[i].text;
     return NULL;
@@ -191,20 +212,20 @@ static void fsr_emit(FsrStr *s, const char *name, int top) {
 
 /* ---- resources (AMD's internal and shared resources, plus our motion vectors and output) */
 enum { FI_ACC1, FI_ACC2, FI_LUMA1, FI_LUMA2, FI_FP16X1, FI_SHADING, FI_LOCKS, FI_UP1, FI_UP2, FI_SPD, FI_FDMIP1, FI_LH1, FI_LH2, FI_ATOMIC,
-       FI_REACT, FI_LUT, FI_DEFR, FI_INFO, FI_DDEPTH, FI_DMV, FI_PREVD, FI_MV, FI_OUT, FI_SHARP, FI_LVL, FI_N };      /* FI_SHARP: FI_OUT sharpened (fsr_run), as FI_OUT is made; FI_LVL: the finished picture reduced to the size of the game's resolution level (issue 245) */
+       FI_REACT, FI_LUT, FI_DEFR, FI_INFO, FI_DDEPTH, FI_DMV, FI_PREVD, FI_MV, FI_OUT, FI_SHARP, FI_LVL, FI_AA, FI_N };      /* FI_SHARP: FI_OUT sharpened (fsr_run), as FI_OUT is made; FI_LVL: the finished picture reduced to the size of the game's resolution level (issue 245) */
 static const struct { VkFormat f; uint8_t size; } k_fi[FI_N] = {      /* size: 0 the scene's (render), 1 half of it, 2 one texel, 3 the 128 x 1 LUT, 4 the output's (AMD's maxUpscaleSize), 5 the level's output (one texel while it is the output's) */
     {VK_FORMAT_R8_UNORM, 0}, {VK_FORMAT_R8_UNORM, 0}, {VK_FORMAT_R16_SFLOAT, 0}, {VK_FORMAT_R16_SFLOAT, 0}, {VK_FORMAT_R16_SFLOAT, 0},
     {VK_FORMAT_R8_UNORM, 1}, {VK_FORMAT_R8_UNORM, 4}, {VK_FORMAT_R16G16B16A16_SFLOAT, 4}, {VK_FORMAT_R16G16B16A16_SFLOAT, 4},
     {VK_FORMAT_R16G16_SFLOAT, 1}, {VK_FORMAT_R16_SFLOAT, 1}, {VK_FORMAT_R16G16B16A16_SFLOAT, 0}, {VK_FORMAT_R16G16B16A16_SFLOAT, 0},
     {VK_FORMAT_R32_UINT, 2}, {VK_FORMAT_R8G8B8A8_UNORM, 0}, {VK_FORMAT_R16_SNORM, 3}, {VK_FORMAT_R8_UNORM, 2}, {VK_FORMAT_R32G32B32A32_SFLOAT, 2},
-    {VK_FORMAT_R32_SFLOAT, 0}, {VK_FORMAT_R16G16_SFLOAT, 0}, {VK_FORMAT_R32_UINT, 0}, {VK_FORMAT_R16G16_SFLOAT, 0}, {VK_FORMAT_UNDEFINED, 4}, {VK_FORMAT_UNDEFINED, 4}, {VK_FORMAT_UNDEFINED, 5},
+    {VK_FORMAT_R32_SFLOAT, 0}, {VK_FORMAT_R16G16_SFLOAT, 0}, {VK_FORMAT_R32_UINT, 0}, {VK_FORMAT_R16G16_SFLOAT, 0}, {VK_FORMAT_UNDEFINED, 4}, {VK_FORMAT_UNDEFINED, 4}, {VK_FORMAT_UNDEFINED, 5}, {VK_FORMAT_UNDEFINED, 0},
 };
 typedef struct { VTex *vt; VkImageView all, lvl[6]; } FImg;
 
 /* ---- passes: bindings as AMD's pass files define them (checked against the SPIR-V) */
 enum { K_SRV, K_UAV, K_CB };
 enum { R_COLOR = FI_N, R_DEPTH, R_ACC_S, R_ACC_U, R_UP_S, R_UP_U, R_LH_S, R_LH_U, R_LUMA_C, R_LUMA_P, R_SPD0, R_CB_FSR = R_SPD0 + 6, R_CB_SPD, R_CB_MV, R_CB_SHARP };
-enum { P_MV, P_PREP, P_LUMA, P_SCPYR, P_SC, P_REACT, P_INST, P_ACC, P_SHARP, P_N };
+enum { P_MV, P_PREP, P_LUMA, P_SCPYR, P_SC, P_REACT, P_INST, P_ACC, P_SHARP, P_FXAA, P_N };
 typedef struct { const char *file; uint8_t n; struct { uint8_t b, k, r; } b[15]; } FPass;
 #define S_(b, r) {b, K_SRV, r}
 #define U_(b, r) {b, K_UAV, r}
@@ -224,6 +245,7 @@ static const FPass k_fpass[P_N] = {
     {"ffx_fsr3upscaler_accumulate_pass.glsl", 13, {S_(0, FI_INFO), S_(1, FI_REACT), S_(2, FI_DMV), S_(3, R_UP_S), S_(4, FI_LUT), S_(5, FI_FDMIP1), S_(6, R_LUMA_C), S_(7, FI_FP16X1),
                                                   S_(8, R_COLOR), U_(9, R_UP_U), U_(10, FI_OUT), U_(11, FI_LOCKS), C_(12, R_CB_FSR)}},
     {NULL, 3, {S_(0, FI_OUT), U_(1, FI_SHARP), C_(2, R_CB_SHARP)}},
+    {NULL, 2, {S_(0, R_COLOR), U_(1, FI_AA)}},
 };
 #undef S_
 #undef U_
@@ -336,6 +358,11 @@ static const char *fsr_unable(void) {               /* what the device lacks for
     if (!fmt_supported(VK_FORMAT_R32_UINT, VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT)) return "no image atomics on R32_UINT";
     return NULL;
 }
+/* [witchtime] iOS: sharpness = auto: less at the lowered shares, where sharpening brings out the stair steps */
+static float fsr_sharpness(int w, int uw) {
+    if (!gfx_options()->sharp_auto) return gfx_options()->sharpness;
+    return w * 4 >= uw * 3 ? 0.4f : w * 20 >= uw * 13 ? 0.2f : 0.1f;
+}
 static int fsr_setup(void) {                       /* render thread, once: samplers, the uniform ring, the 9 pipelines */
     const char *why = fsr_unable();
     if (why) { fsr_off(why); return 0; }
@@ -366,9 +393,9 @@ static int fsr_setup(void) {                       /* render thread, once: sampl
         pli.setLayoutCount = 1; pli.pSetLayouts = &F.dl[p];
         VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &F.pl[p]));
         FsrStr src = {0};
-        if (k_fpass[p].file) fsr_emit(&src, k_fpass[p].file, 1); else if (p == P_SHARP) fsr_put(&src, k_fsr_sharp, sizeof k_fsr_sharp - 1); else fsr_put(&src, k_fsr_mv, sizeof k_fsr_mv - 1);
+        if (k_fpass[p].file) fsr_emit(&src, k_fpass[p].file, 1); else if (p == P_SHARP) fsr_put(&src, k_fsr_sharp, sizeof k_fsr_sharp - 1); else if (p == P_FXAA) fsr_put(&src, k_fsr_fxaa, sizeof k_fsr_fxaa - 1); else fsr_put(&src, k_fsr_mv, sizeof k_fsr_mv - 1);
         uint64_t h;
-        char what[96]; snprintf(what, sizeof what, "FSR pass %s", k_fpass[p].file ? k_fpass[p].file : p == P_SHARP ? "sharpening" : "camera motion vectors");
+        char what[96]; snprintf(what, sizeof what, "FSR pass %s", k_fpass[p].file ? k_fpass[p].file : p == P_SHARP ? "sharpening" : p == P_FXAA ? "anti-aliasing" : "camera motion vectors");
         VkShaderModule mod = src.p ? module_from_glsl(5, src.p, what, &h) : NULL;
         free(src.p);
         if (!mod) { fsr_off("a pass did not compile (the line before names it)"); return 0; }
@@ -379,7 +406,7 @@ static int fsr_setup(void) {                       /* render thread, once: sampl
         if (r != VK_SUCCESS) { fsr_off("vkCreateComputePipelines failed"); return 0; }
     }
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-    printf("nvn_vk_fsr: FSR 3.1.4 ready (9 compute pipelines, %.0f ms)\n", (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+    printf("nvn_vk_fsr: FSR 3.1.4 ready (10 compute pipelines, %.0f ms)\n", (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
     F.ok = 1;
     return 1;
 }
@@ -389,13 +416,14 @@ static void fsr_resize(int w, int h, int uw, int uh, VkFormat col) {      /* the
     LONG64 t0 = tk(); int made = 0, lut_new = 0;
     F.blit =!fmt_supported(col, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
     for (int i = 0; i < FI_N; i++) {
-        if (F.simple && i != FI_OUT && i != FI_SHARP && i != FI_LVL && i != FI_MV) {      /* [witchtime] a scaleNN mode: FSR's own images not made (memory) */
+        if (F.simple && i != FI_OUT && i != FI_SHARP && i != FI_LVL && i != FI_MV && !(i == FI_AA && w * 4 < uw * 3)) {      /* [witchtime] a scaleNN mode: FSR's own images not made (memory) */
             if (F.img[i].vt) { vt_garbage(F.img[i].vt); memset(&F.img[i], 0, sizeof F.img[i]); }
             continue;
         }
+        if (i == FI_AA && !F.simple) continue;
         int s = k_fi[i].size, lvl = s == 5 && (F.luw != uw || F.luh != uh), iw = s == 0 ? w : s == 4 ? uw : s == 1 ? w / 2 : s == 3 ? 128 : lvl ? F.luw : 1, ih = s == 0 ? h : s == 4 ? uh : s == 1 ? h / 2 : lvl ? F.luh : 1, lv = 1;
         if (i == FI_SPD) { int m = iw > ih ? iw : ih; while (m > 1) { m >>= 1; lv++; } }      /* AMD: the whole chain */
-        VkFormat f = i == FI_OUT || i == FI_SHARP || i == FI_LVL ? (F.blit ? VK_FORMAT_R16G16B16A16_SFLOAT : col) : k_fi[i].f;
+        VkFormat f = i == FI_OUT || i == FI_SHARP || i == FI_LVL || i == FI_AA ? (F.blit ? VK_FORMAT_R16G16B16A16_SFLOAT : col) : k_fi[i].f;
         VTex *o = F.img[i].vt;
         if (o && o->w == iw && o->h == ih && o->levels == lv && o->fmt == f) continue;      /* [issue 245] kept: at a resolution level of the game only the scene-size images change (fsr_run clears them all) */
         if (o) vt_garbage(o);
@@ -630,7 +658,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
         fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
         goto finish;
     }
-    if (F.fresh) { for (int i = 0; i < FI_N; i++) if (i != FI_LUT) fsr_clear(i, 0, 0, 0); fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT); }
+    if (F.fresh) { for (int i = 0; i < FI_N; i++) if (i != FI_LUT && i != FI_AA) fsr_clear(i, 0, 0, 0); fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT); }
     if (reset) { fsr_clear(fsr_res(R_ACC_S), 0, 0, 0); fsr_clear(FI_INFO, -1.0f, 1.0f, 0); F.resets++; }
     fsr_clear(FI_PREVD, 0, 0, 0x3f800000u);         /* 1.0f as bits: the farthest depth, before the atomic minimum (depth not inverted) */
     fsr_clear(FI_ATOMIC, 0, 0, 0);
@@ -661,8 +689,8 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     }
 finish:
     F.out = FI_OUT;
-    if (gfx_options()->sharpness > 0.0f) {         /* issue 119: after any of the three upscalers; the lobe's scale as FSR 2 has it, 2 stops down at 0 */
-        float u[4] = {exp2f(2.0f * gfx_options()->sharpness - 2.0f), (float)uw, (float)uh, 0.0f};
+    if (fsr_sharpness(w, uw) > 0.0f) {         /* issue 119: after any of the three upscalers; the lobe's scale as FSR 2 has it, 2 stops down at 0 */
+        float u[4] = {exp2f(2.0f * fsr_sharpness(w, uw) - 2.0f), (float)uw, (float)uh, 0.0f};
         F.cb_off[3] = fsr_ubo(u, sizeof u);
         fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);      /* DLSS's or FSR 4's write of FI_OUT */
         fsr_dispatch(P_SHARP, (uint32_t)(uw + 7) / 8, (uint32_t)(uh + 7) / 8);
@@ -820,14 +848,27 @@ static void fsr_late_run(Tex *tm) {
     if (!fmt_supported(F.img[FI_OUT].vt->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT)) return;
     fsr_barrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);      /* last frame's reads of FI_OUT / FI_SHARP */
-    vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    static int aa_on = -1;
+    if (aa_on < 0) { const char *e = getenv("WT_FXAA"); aa_on = e ? atoi(e) != 0 : 1; }
+    int aa = aa_on && F.img[FI_AA].vt && w * 4 < uw * 3;      /* the 70 and 60 % steps */
+    VkImage from = vt->img; VkImageLayout from_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    if (aa) {
+        EView e;
+        eview_of(tm, vt, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
+        F.col_view = vt_view(vt, &e, DIM_2D, 0);
+        vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        F.col_layout = vt->layout;
+        fsr_dispatch(P_FXAA, (uint32_t)(w + 7) / 8, (uint32_t)(h + 7) / 8);
+        from = F.img[FI_AA].vt->img; from_layout = VK_IMAGE_LAYOUT_GENERAL;
+    } else vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkImageBlit b; memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
     b.srcOffsets[1].x = w; b.srcOffsets[1].y = h; b.dstOffsets[1].x = uw; b.dstOffsets[1].y = uh; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
-    vkCmdBlitImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, F.img[FI_OUT].vt->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+    vkCmdBlitImage(R.cmd, from, from_layout, F.img[FI_OUT].vt->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
     F.out = FI_OUT;
-    if (gfx_options()->sharpness > 0.0f) {
-        float u[4] = {exp2f(2.0f * gfx_options()->sharpness - 2.0f), (float)uw, (float)uh, 0.0f};
+    { static int said; if (aa && !said) said = printf("nvn_vk_fsr: anti-aliasing at %dx%d before the step up (WT_FXAA=0: none), sharpness %.0f\n", w, h, fsr_sharpness(w, uw) * 100.0f); }
+    if (fsr_sharpness(w, uw) > 0.0f) {
+        float u[4] = {exp2f(2.0f * fsr_sharpness(w, uw) - 2.0f), (float)uw, (float)uh, 0.0f};
         F.cb_off[3] = fsr_ubo(u, sizeof u);
         fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
         fsr_dispatch(P_SHARP, (uint32_t)(uw + 7) / 8, (uint32_t)(uh + 7) / 8);

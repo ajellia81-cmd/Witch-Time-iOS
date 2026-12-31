@@ -123,7 +123,7 @@ static const char *const k_kr_rows[][3] = {
     {"film_grain", "필름 그레인", "게임의 움직이는 노이즈 효과예요. 끄면 깨끗한 화면이 되고, 가장자리 어둡게 하기(비네트)는 남아요."},
     {"upscaler", "렌더 해상도", "게임 장면을 아이폰 해상도의 몇 %로 그릴지예요. 낮출수록 GPU가 덜 일하고 덜 뜨거워져 60fps를 오래 지켜요. HUD와 글자는 항상 아이폰 해상도예요. 패널을 닫으면 적용돼요."},
     {"dynamic_resolution", "동적 해상도", "GPU가 몇 초 동안 계속 한 프레임 안에 일을 못 끝내면 렌더 해상도를 한 단계씩(최저 70%) 낮추고, 여유가 생기면 고른 렌더 해상도까지 다시 올려요. 바뀌는 순간 잠깐 멈칫할 수 있어요. HUD와 글자는 항상 아이폰 해상도예요."},
-    {"sharpness", "선명도", "렌더 해상도가 100%보다 낮을 때 확대한 장면을 선명하게 다듬어요. 너무 높이면 밝은 테두리와 노이즈가 보일 수 있어요."},
+    {"sharpness", "선명도", "렌더 해상도가 100%보다 낮을 때 확대한 장면을 선명하게 다듬어요. 너무 높이면 밝은 테두리와 노이즈가 보일 수 있어요. 자동: 80% 이상 40, 70% 20, 60% 10으로 따라가요."},
     {"frame_generation", "프레임 생성", "게임의 두 프레임 사이에 그림 한 장을 만들어 120Hz 화면에 120장을 보여줘요. 입력 지연이 반 프레임쯤 늘고 GPU가 더 일해요. 기본은 꺼짐: 게임 자체 60fps가 먼저예요."},
     {"aspect_ratio", "화면 비율", "고정: 게임 원래의 16:9. 해제: 아이폰 화면 모양 그대로, 양옆이 더 보여요. 다음 실행부터 적용돼요."},
     {"hud_area", "HUD 위치", "16:9가 아닐 때. 화면 전체: 체력, 게이지, 점수가 화면 가장자리에. 가운데: 가운데 16:9 영역 안에."},
@@ -208,7 +208,7 @@ static const Row k_rows[] = {
       "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance", "XeSS Native AA", "XeSS Quality", "XeSS Balanced", "XeSS Performance", "XeSS Ultra Performance"}},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
 #endif
     {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 3, DLSS, FSR 4 or XeSS alike). Needs Upscaling on. High values can show bright outlines and more noise.", "WT_SHARPNESS", IOSD("40", "0"), A_LIVE, 0,
-     {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
+     {"auto", "0", "20", "40", "60", "80", "100"}, {"Auto", "Off", "20 %", "40 %", "60 %", "80 %", "100 %"}},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
 #ifdef WT_IOS
     {"frame_generation", "Frame generation", "A picture made between every two frames of the game: 120 on the screen from the game's 60, about half a frame more delay. Things that move on their own keep their place in the made pictures. Off by default: the game's own 60 first.", "WT_FRAMEGEN", "off", A_LIVE, 0,
 #else
