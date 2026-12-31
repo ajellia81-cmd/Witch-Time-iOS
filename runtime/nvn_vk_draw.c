@@ -8160,6 +8160,7 @@ static void dynres_tick(void) {
     static const float share[5] = {1.0f, 0.9f, 0.8f, 0.7f, 0.6f};
     static int user = -2, cur = -1, top = -1, hot, cool, quiet;
     static LONG64 fr; static double ns0;
+    static int qfr, qhot; static double qns;      /* the quick look: 6-frame windows */
     int want = gfx_options()->upscaler, ui = -1;
     for (int i = 0; i < 4; i++) if (lv[i] == want) ui = i;      /* (60 % is not a choice) */
     if (want != user || gfx_options()->no_dynres || ui < 0) {      /* a new choice, off, or not one of ours: the chosen share */
@@ -8167,29 +8168,41 @@ static void dynres_tick(void) {
         user = want; top = cur = ui; hot = cool = 0; quiet = 240; ns0 = g_ts_ns;
         if (gfx_options()->no_dynres || ui < 0) return;
     }
-    if (g_ts_on <= 0 || pcmenu_is_open()) { ns0 = g_ts_ns; return; }
-    if (quiet > 0) { quiet--; ns0 = g_ts_ns; fr = 0; return; }
+    if (g_ts_on <= 0 || pcmenu_is_open()) { ns0 = qns = g_ts_ns; qfr = qhot = 0; return; }
+    if (quiet > 0) { quiet--; ns0 = qns = g_ts_ns; fr = 0; qfr = qhot = 0; return; }
     /* [witchtime] half-second windows (ceedd2a8: 3 s over the line before the step, 1 % low 30 fps; a step now costs a frame,
      * not 300 ms): down after 1 s over 15.5 ms, or at once over 17.5 (already late); up after 15 s with room.
      * c8026d0c: a fight's onset stayed at 20 to 23 ms for seconds (57 to 59 fps) before the step: third-of-a-second windows,
      * down after two over 15.5 ms (at once over 17.5).
      * ebe1332e: 80 to 70 to 60 took 2 to 3 s at 22 to 27 ms (44 and 49 fps): over 20 ms two levels at once, and the next step
-     * down judged after half a second */
-    if (++fr < 20) return;
-    double ms = (g_ts_ns - ns0) / 1e6 / (double)fr;
-    ns0 = g_ts_ns; fr = 0;
-    if (ms > 40.0) { hot = cool = 0; return; }     /* [witchtime] a load or a stall (83d17208: 50 ms "a frame" after the menu closed), not the scene's cost */
+     * down judged after half a second.
+     * 05e03bf0: a fight's onset still ran 27 frames at 22 to 33 ms and then went 80 to 70 to 60 in two steps: two 6-frame
+     * windows over 20 ms step at once, and any late window (over 17.5) takes two levels */
     int to = -1;
-    if (ms > 15.5) { cool = 0; if ((++hot >= 2 || ms > 17.5) && cur < 4) to = ms > 20.0 && cur < 3 ? cur + 2 : cur + 1; }
+    double ms = 0;
+    if (++qfr >= 6) {
+        double q = (g_ts_ns - qns) / 1e6 / (double)qfr;
+        qns = g_ts_ns; qfr = 0;
+        qhot = q > 20.0 && q <= 40.0 ? qhot + 1 : 0;
+        if (qhot >= 2 && cur < 4) { ms = q; to = cur < 3 ? cur + 2 : 4; cool = 0; ns0 = g_ts_ns; fr = 0; }
+    }
+    if (to >= 0) {}
+    else if (++fr < 20) return;
     else {
+        ms = (g_ts_ns - ns0) / 1e6 / (double)fr;
+        ns0 = g_ts_ns; fr = 0;
+        if (ms > 40.0) { hot = cool = 0; return; }     /* [witchtime] a load or a stall (83d17208: 50 ms "a frame" after the menu closed), not the scene's cost */
+        if (ms > 15.5) { cool = 0; if ((++hot >= 2 || ms > 17.5) && cur < 4) to = ms > 17.5 && cur < 3 ? cur + 2 : cur + 1; }
+        else {
         hot = 0;
         float k = cur > top ? (share[cur - 1] * share[cur - 1]) / (share[cur] * share[cur]) : 99.0f;
         if (cur > top && ms * k < 13.5) { if (++cool >= 45) to = cur - 1; } else cool = 0;
+        }
     }
     if (to < 0) return;
     LONG64 t0 = tk();
     quiet = to > cur ? 30 : 120;             /* a step down is judged again sooner than a step up */
-    cur = to; hot = cool = 0;
+    cur = to; hot = cool = qhot = 0;
     g_dyn_mode = cur == top ? -1 : lv[cur];
     /* [witchtime] submitted, not waited for: rs_apply keeps the old images until the GPU is done with them (waiting here
      * drained the frames in flight: a 50 to 90 ms frame at each step on the device) */
