@@ -163,6 +163,11 @@ static void fmt_build(void) {
     g_fmt_ready = 1;
 }
 
+#ifdef __GNUC__
+/* Witch-Time #482: the table is built before main, so two threads cannot meet in its first build (guest loading
+ * threads, the render thread and the texture workers all ask for formats) */
+__attribute__((constructor)) static void fmt_init(void) { if (!g_fmt_ready) fmt_build(); }
+#endif
 const TexFormat *tex_format(int nf) {
     if (!g_fmt_ready) fmt_build();
     if (nf <= 0 || nf >= TEX_FMT_COUNT || !g_fmt[nf].name) return NULL;
